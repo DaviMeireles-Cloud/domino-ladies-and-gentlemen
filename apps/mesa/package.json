@@ -1,0 +1,18 @@
+{
+  "name": "@domino/mesa",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Mesa jogável (offline contra robôs) na mecânica de referência, ligada ao motor de regras",
+  "scripts": {
+    "build": "node build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "esbuild test/layout-check.ts --bundle --platform=node --format=esm --alias:@domino/rules=../../packages/rules/src/index.ts --outfile=dist/layout-check.mjs --log-level=warning && node dist/layout-check.mjs 6.9 9.9 1000"
+  },
+  "dependencies": {
+    "@domino/rules": "*"
+  },
+  "devDependencies": {
+    "esbuild": "^0.24.0"
+  }
+}

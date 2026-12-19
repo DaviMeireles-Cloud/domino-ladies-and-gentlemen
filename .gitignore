@@ -8,3 +8,4 @@ coverage/
 *.log
 supabase/.temp/
 supabase/.branches/
+apps/*/dist
