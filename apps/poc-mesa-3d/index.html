@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dominó - Ladies and Gentlemen · Mesa 3D</title>
+<meta name="claude:search" content="Prova de conceito da mesa 3D do jogo de dominó em duplas Dominó - Ladies and Gentlemen. Mostra uma mesa de madeira escura com feltro verde, pedras de marfim em 3D com pontos cavados e as mãos dos quatro jogadores. O jogador toca numa pedra para levantá-la e toca de novo para jogá-la na mesa, e pode trocar o perfil de qualidade e medir o desempenho do celular.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0b0806;--ink:#f1ebe2;--muted:#b9ad9c;--gold:#c8a464;--panel:rgba(20,14,10,.72);--line:rgba(241,235,226,.14)}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:radial-gradient(120% 90% at 50% 38%,#2a1d14 0%,#130d09 55%,#070504 100%);color:var(--ink);font:15px/1.45 Inter,system-ui,sans-serif;overflow:hidden;-webkit-tap-highlight-color:transparent;touch-action:none}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+button{font:inherit;color:inherit}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<style>
+#c{position:fixed;inset:0;width:100%;height:100%;display:block}
+#vignette{position:fixed;inset:0;pointer-events:none;background:radial-gradient(85% 70% at 50% 45%,transparent 55%,rgba(0,0,0,.55) 100%)}
+header{position:fixed;top:0;left:0;right:0;padding:max(12px,env(safe-area-inset-top)) 16px 10px;display:flex;justify-content:space-between;align-items:flex-start;gap:10px;pointer-events:none}
+h1{margin:0;font:600 clamp(20px,5.6vw,28px)/1.05 "Cormorant Garamond",Georgia,serif;letter-spacing:.01em}
+h1 small{display:block;font:500 12px/1.4 Inter,system-ui,sans-serif;color:var(--muted);margin-top:4px}
+#fps{flex:none;pointer-events:auto;font:600 13px/1 Inter,system-ui,sans-serif;background:var(--panel);border:1px solid var(--line);border-radius:999px;padding:8px 12px;white-space:nowrap;backdrop-filter:blur(8px)}
+#fps b{color:var(--gold)}
+</style>
+<canvas id="c" aria-label="Mesa de dominó em 3D"></canvas>
+<div id="vignette"></div>
+<header>
+  <h1>Dominó · Ladies and Gentlemen<small>Prova de conceito da mesa 3D · regras ainda não ligadas</small></h1>
+  <div id="fps" role="status">carregando…</div>
+</header>
+
+<style>
+#dock{position:fixed;left:50%;bottom:max(14px,env(safe-area-inset-bottom));transform:translateX(-50%);width:min(560px,calc(100% - 20px));background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:10px;backdrop-filter:blur(10px);display:grid;gap:8px}
+.seg{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;background:rgba(0,0,0,.25);border-radius:12px;padding:4px}
+.seg button{min-height:44px;border:0;border-radius:9px;background:transparent;cursor:pointer;font-weight:500}
+.seg button[aria-pressed=true]{background:var(--ink);color:#1a120c;font-weight:600}
+.row{display:grid;grid-template-columns:1fr auto auto;gap:6px}
+.act{min-height:44px;border:1px solid var(--line);background:rgba(255,255,255,.04);border-radius:12px;padding:0 14px;cursor:pointer;font-weight:500}
+.act.main{background:var(--gold);border-color:var(--gold);color:#1a120c;font-weight:600}
+button:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
+#hint{font-size:13px;color:var(--muted);text-align:center;margin:0}
+#result{display:none;font-size:13px;line-height:1.5;border-top:1px solid var(--line);padding-top:8px}
+#result.show{display:block}
+#result strong{color:var(--gold)}
+#info{display:none;font:12px/1.55 ui-monospace,Menlo,monospace;color:var(--muted);border-top:1px solid var(--line);padding-top:8px;overflow-wrap:anywhere}
+#info.show{display:block}
+</style>
+<section id="dock" aria-label="Controles">
+  <p id="hint">Toque numa pedra da sua mão para levantar; toque de novo para jogar.</p>
+  <div class="seg" role="group" aria-label="Perfil de qualidade">
+    <button id="p-leve" data-p="leve">Leve</button>
+    <button id="p-padrao" data-p="padrao">Padrão</button>
+    <button id="p-ultra" data-p="ultra">Ultra</button>
+  </div>
+  <div class="row">
+    <button id="bench" class="act main">Medir desempenho (10 s)</button>
+    <button id="reset" class="act" aria-label="Reiniciar a mesa">Reiniciar</button>
+    <button id="tog" class="act" aria-expanded="false">Detalhes</button>
+  </div>
+  <div id="result" aria-live="polite"></div>
+  <div id="info"></div>
+</section>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+
+{
+// ---------------------------------------------------------------------------
+// Perfis de qualidade: mesma cena, muda só nitidez, texturas e sombras.
+// ---------------------------------------------------------------------------
+const PROFILES = {
+  leve:   { name: 'Leve',   dpr: 1.0, cell: 128, shadow: 0,    physical: false, segs: 2, aa: false, target: 30 },
+  padrao: { name: 'Padrão', dpr: 1.5, cell: 256, shadow: 1024, physical: false, segs: 3, aa: true,  target: 60 },
+  ultra:  { name: 'Ultra',  dpr: 2.5, cell: 384, shadow: 2048, physical: true,  segs: 4, aa: true,  target: 60 },
+};
+
+function gpuName() {
+  try {
+    const gl = document.createElement('canvas').getContext('webgl2') || document.createElement('canvas').getContext('webgl');
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    return String(ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : gl.getParameter(gl.RENDERER));
+  } catch { return 'desconhecida'; }
+}
+const GPU = gpuName();
+function autoProfile() {
+  const mobile = /Android|iPhone|iPad|Mobile/i.test(navigator.userAgent);
+  if (!mobile) return 'ultra';
+  if (/Adreno \(TM\) (7[3-9]\d|8\d\d)|Apple GPU|Xclipse 5[4-9]0|Immortalis|Mali-G7[1-9]/i.test(GPU)) return 'ultra';
+  if (/Adreno \(TM\) (6[0-4]\d)|Mali-G5[0-7]|PowerVR|Mali-G[34]/i.test(GPU)) return 'leve';
+  return 'padrao';
+}
+const hashP = location.hash.slice(1);
+const PKEY = PROFILES[hashP] ? hashP : autoProfile();
+const P = PROFILES[PKEY];
+for (const b of document.querySelectorAll('.seg button')) {
+  b.setAttribute('aria-pressed', String(b.dataset.p === PKEY));
+  b.addEventListener('click', () => { if (b.dataset.p !== PKEY) { location.hash = b.dataset.p; } });
+}
+addEventListener('hashchange', () => location.reload());
+
+// ---------------------------------------------------------------------------
+// Renderizador: sob demanda (só desenha quando algo se move).
+// ---------------------------------------------------------------------------
+const canvas = document.getElementById('c');
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: P.aa, alpha: true, powerPreference: 'high-performance' });
+const DPR = Math.min(devicePixelRatio || 1, P.dpr);
+renderer.setPixelRatio(DPR);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.95;
+renderer.shadowMap.enabled = P.shadow > 0;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.autoUpdate = true;
+
+const scene = new THREE.Scene();
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+const camera = new THREE.PerspectiveCamera(40, 1, 0.1, 200);
+
+// ---------------------------------------------------------------------------
+// Texturas geradas no aparelho (sem downloads): feltro, madeira e atlas das pedras.
+// ---------------------------------------------------------------------------
+function rnd(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
+
+function feltTexture(size) {
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  const g = c.getContext('2d');
+  g.fillStyle = '#0f3d2e'; g.fillRect(0, 0, size, size);
+  const img = g.getImageData(0, 0, size, size), d = img.data, r = rnd(7);
+  for (let i = 0; i < d.length; i += 4) {
+    const n = (r() - 0.5) * 22;
+    d[i] += n * 0.5; d[i + 1] += n; d[i + 2] += n * 0.7;
+  }
+  g.putImageData(img, 0, 0);
+  // Oclusão "assada": escurece perto da borda da mesa.
+  const v = g.createRadialGradient(size / 2, size / 2, size * 0.25, size / 2, size / 2, size * 0.72);
+  v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,0.55)');
+  g.fillStyle = v; g.fillRect(0, 0, size, size);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
+  return t;
+}
+
+function woodTexture(size) {
+  const c = document.createElement('canvas'); c.width = size; c.height = size;
+  const g = c.getContext('2d'), r = rnd(11);
+  g.fillStyle = '#3b2416'; g.fillRect(0, 0, size, size);
+  for (let i = 0; i < 260; i++) {
+    const y = r() * size, a = 0.04 + r() * 0.12, w = 1 + r() * 3;
+    g.strokeStyle = r() > 0.5 ? `rgba(18,9,4,${a})` : `rgba(120,72,40,${a * 0.7})`;
+    g.lineWidth = w; g.beginPath();
+    for (let x = 0; x <= size; x += 16) g.lineTo(x, y + Math.sin(x * 0.012 + i) * 6 + Math.sin(x * 0.05 + i * 3) * 1.5);
+    g.stroke();
+  }
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(0.09, 0.09); t.anisotropy = 4;
+  return t;
+}
+
+const COLS = 8, ROWS = 4;
+const TILE_IDS = []; for (let a = 0; a <= 6; a++) for (let b = a; b <= 6; b++) TILE_IDS.push(`${a}-${b}`);
+const CELL_BLANK = 28, CELL_BACK = 29;
+const PIPS = {
+  0: [], 1: [[0.5, 0.5]], 2: [[0.25, 0.25], [0.75, 0.75]], 3: [[0.25, 0.25], [0.5, 0.5], [0.75, 0.75]],
+  4: [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]],
+  5: [[0.25, 0.25], [0.75, 0.25], [0.5, 0.5], [0.25, 0.75], [0.75, 0.75]],
+  6: [[0.25, 0.22], [0.75, 0.22], [0.25, 0.5], [0.75, 0.5], [0.25, 0.78], [0.75, 0.78]],
+};
+
+function buildAtlas(cw) {
+  const ch = cw / 2, W = cw * COLS, H = ch * ROWS;
+  const col = document.createElement('canvas'); col.width = W; col.height = H;
+  const hgt = document.createElement('canvas'); hgt.width = W; hgt.height = H;
+  const g = col.getContext('2d'), h = hgt.getContext('2d'), r = rnd(3);
+  h.fillStyle = '#fff'; h.fillRect(0, 0, W, H);
+
+  const ivory = (x, y, tone) => {
+    const gr = g.createLinearGradient(x, y, x + cw, y + ch);
+    gr.addColorStop(0, tone ? '#ece2cd' : '#f6efe1'); gr.addColorStop(1, tone ? '#dfd3ba' : '#e9dfca');
+    g.fillStyle = gr; g.fillRect(x, y, cw, ch);
+    for (let i = 0; i < cw * 0.6; i++) { // textura sutil do marfim
+      g.fillStyle = `rgba(120,95,60,${0.03 + r() * 0.05})`;
+      g.fillRect(x + r() * cw, y + r() * ch, 1 + r() * 2, 1);
+    }
+  };
+  const pip = (cx, cy, rad) => {
+    const gr = g.createRadialGradient(cx - rad * 0.2, cy - rad * 0.2, rad * 0.1, cx, cy, rad);
+    gr.addColorStop(0, '#060504'); gr.addColorStop(0.75, '#16110c'); gr.addColorStop(1, '#4a3e30');
+    g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, rad, 0, Math.PI * 2); g.fill();
+    const hg = h.createRadialGradient(cx, cy, 0, cx, cy, rad * 1.15);
+    hg.addColorStop(0, '#000'); hg.addColorStop(0.7, '#222'); hg.addColorStop(1, 'rgba(255,255,255,0)');
+    h.fillStyle = hg; h.beginPath(); h.arc(cx, cy, rad * 1.15, 0, Math.PI * 2); h.fill();
+  };
+
+  for (let i = 0; i < 30; i++) {
+    const x = (i % COLS) * cw, y = Math.floor(i / COLS) * ch;
+    ivory(x, y, i === CELL_BACK);
+    if (i === CELL_BACK) { // monograma discreto em relevo no verso
+      h.fillStyle = '#c9c9c9'; h.font = `600 ${ch * 0.42}px "Cormorant Garamond",Georgia,serif`;
+      h.textAlign = 'center'; h.textBaseline = 'middle'; h.fillText('L & G', x + cw / 2, y + ch / 2);
+      g.fillStyle = 'rgba(90,70,45,.35)'; g.font = h.font; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText('L & G', x + cw / 2, y + ch / 2);
+    }
+    if (i >= 28) continue;
+    const [a, b] = TILE_IDS[i].split('-').map(Number);
+    // linha central cavada
+    g.fillStyle = '#2a2219'; g.fillRect(x + cw / 2 - ch * 0.012, y + ch * 0.12, ch * 0.024, ch * 0.76);
+    h.fillStyle = '#333'; h.fillRect(x + cw / 2 - ch * 0.016, y + ch * 0.12, ch * 0.032, ch * 0.76);
+    // pino central de latão
+    const pg = g.createRadialGradient(x + cw / 2 - 2, y + ch / 2 - 2, 1, x + cw / 2, y + ch / 2, ch * 0.06);
+    pg.addColorStop(0, '#f3d9a0'); pg.addColorStop(1, '#8a6a36');
+    g.fillStyle = pg; g.beginPath(); g.arc(x + cw / 2, y + ch / 2, ch * 0.055, 0, Math.PI * 2); g.fill();
+    h.fillStyle = '#fff'; h.beginPath(); h.arc(x + cw / 2, y + ch / 2, ch * 0.05, 0, Math.PI * 2); h.fill();
+    const half = (v, ox) => {
+      const pad = ch * 0.12, s = ch - pad * 2;
+      for (const [px, py] of PIPS[v]) pip(ox + pad + px * s, y + pad + py * s, ch * 0.078);
+    };
+    half(a, x); half(b, x + ch);
+  }
+
+  // Mapa de normais a partir do relevo (pontos e linha cavados).
+  const hd = h.getImageData(0, 0, W, H).data, nimg = h.createImageData(W, H), nd = nimg.data;
+  const at = (x, y) => hd[((Math.min(H - 1, Math.max(0, y)) * W) + Math.min(W - 1, Math.max(0, x))) * 4] / 255;
+  const k = 2.2;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const dx = (at(x + 1, y) - at(x - 1, y)) * k, dy = (at(x, y + 1) - at(x, y - 1)) * k;
+    const l = Math.hypot(dx, dy, 1), o = (y * W + x) * 4;
+    nd[o] = (-dx / l * 0.5 + 0.5) * 255; nd[o + 1] = (dy / l * 0.5 + 0.5) * 255; nd[o + 2] = (1 / l * 0.5 + 0.5) * 255; nd[o + 3] = 255;
+  }
+  h.putImageData(nimg, 0, 0);
+  const map = new THREE.CanvasTexture(col); map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 8;
+  const normal = new THREE.CanvasTexture(hgt); normal.anisotropy = 8;
+  return { map, normal, bytes: W * H * 4 * 2 * 1.33 };
+}
+
+function blobTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d'), gr = g.createRadialGradient(32, 32, 4, 32, 32, 31);
+  gr.addColorStop(0, 'rgba(0,0,0,.8)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+
+// ---------------------------------------------------------------------------
+// Mesa: feltro + moldura de madeira com bisel.
+// ---------------------------------------------------------------------------
+const FELT = 20, RIM = 1.5;
+const felt = new THREE.Mesh(new THREE.PlaneGeometry(FELT, FELT),
+  new THREE.MeshStandardMaterial({ map: feltTexture(P.cell >= 256 ? 1024 : 512), roughness: 0.95, envMapIntensity: 0.25 }));
+felt.rotation.x = -Math.PI / 2; felt.receiveShadow = true; scene.add(felt);
+
+function roundedRect(shape, w, h, r) {
+  const x = -w / 2, y = -h / 2;
+  shape.moveTo(x + r, y); shape.lineTo(x + w - r, y); shape.quadraticCurveTo(x + w, y, x + w, y + r);
+  shape.lineTo(x + w, y + h - r); shape.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  shape.lineTo(x + r, y + h); shape.quadraticCurveTo(x, y + h, x, y + h - r);
+  shape.lineTo(x, y + r); shape.quadraticCurveTo(x, y, x + r, y);
+  return shape;
+}
+const outer = roundedRect(new THREE.Shape(), FELT + RIM * 2, FELT + RIM * 2, 1.1);
+outer.holes.push(roundedRect(new THREE.Path(), FELT, FELT, 0.3));
+const rimGeo = new THREE.ExtrudeGeometry(outer, { depth: 0.55, bevelEnabled: true, bevelThickness: 0.12, bevelSize: 0.12, bevelSegments: P.segs, curveSegments: 6 * P.segs });
+rimGeo.rotateX(-Math.PI / 2);
+const RimMat = P.physical ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial;
+const rim = new THREE.Mesh(rimGeo, new RimMat({ map: woodTexture(512), roughness: 0.42, envMapIntensity: 0.7, ...(P.physical ? { clearcoat: 0.6, clearcoatRoughness: 0.3 } : {}) }));
+rim.position.y = -0.05; rim.castShadow = false; rim.receiveShadow = true; scene.add(rim);
+
+// ---------------------------------------------------------------------------
+// Luz: uma luz quente principal (pendente sobre a mesa) + reflexos do ambiente.
+// ---------------------------------------------------------------------------
+const key = new THREE.DirectionalLight(0xffdcb0, 1.9);
+key.position.set(-6, 16, 3);
+if (P.shadow) {
+  key.castShadow = true;
+  key.shadow.mapSize.set(P.shadow, P.shadow);
+  Object.assign(key.shadow.camera, { left: -12, right: 12, top: 12, bottom: -12, near: 4, far: 40 });
+  key.shadow.radius = 4; key.shadow.bias = -0.0004; key.shadow.normalBias = 0.02;
+}
+scene.add(key);
+scene.add(new THREE.HemisphereLight(0xffeeda, 0x1a120c, 0.22));
+
+// ---------------------------------------------------------------------------
+// Pedras: uma geometria por pedra (UV apontando para a célula do atlas), material único.
+// ---------------------------------------------------------------------------
+const TL = 2, TW = 1, TH = 0.36;
+const atlas = buildAtlas(P.cell);
+const TileMat = P.physical ? THREE.MeshPhysicalMaterial : THREE.MeshStandardMaterial;
+const tileMat = new TileMat({
+  map: atlas.map, normalMap: atlas.normal, normalScale: new THREE.Vector2(0.9, 0.9),
+  roughness: 0.34, metalness: 0, envMapIntensity: 0.7, color: 0xf4ead8,
+  ...(P.physical ? { clearcoat: 0.55, clearcoatRoughness: 0.22, sheen: 0.2, sheenColor: new THREE.Color(0xfff3dd) } : {}),
+});
+const baseGeo = new RoundedBoxGeometry(TL, TH, TW, P.segs, 0.08);
+function tileGeometry(cellTop) {
+  const geo = baseGeo.clone();
+  const uv = geo.attributes.uv, per = uv.count / 6;
+  for (let i = 0; i < uv.count; i++) {
+    const side = Math.floor(i / per);
+    const cell = side === 2 ? cellTop : side === 3 ? CELL_BACK : CELL_BLANK;
+    const cx = (cell % COLS) / COLS, cy = 1 - (Math.floor(cell / COLS) + 1) / ROWS;
+    const u = Math.min(1, Math.max(0, uv.getX(i))), v = Math.min(1, Math.max(0, uv.getY(i)));
+    uv.setXY(i, cx + (0.004 + u * 0.992) / COLS, cy + (0.008 + v * 0.984) / ROWS);
+  }
+  geo.clearGroups();
+  return geo;
+}
+
+const blobs = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1),
+  new THREE.MeshBasicMaterial({ map: blobTexture(), transparent: true, depthWrite: false, opacity: P.shadow ? 0.45 : 0.75 }), 28);
+blobs.rotation.x = -Math.PI / 2; blobs.renderOrder = 1; scene.add(blobs);
+
+const Q = {
+  flat: new THREE.Quaternion(),
+  flatFlip: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI),
+  cross: new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 2),
+};
+// Pedra em pé, voltada para um lado da mesa (0 = jogador, 1 = direita, 2 = frente, 3 = esquerda).
+function standingQuat(side, lean = LEAN) {
+  const m = new THREE.Matrix4().makeBasis(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1), new THREE.Vector3(1, 0, 0));
+  const q = new THREE.Quaternion().setFromRotationMatrix(m);
+  q.premultiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -lean));
+  q.premultiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), side * Math.PI / 2));
+  return q;
+}
+
+const tiles = [];
+function makeTile(id) {
+  const mesh = new THREE.Mesh(tileGeometry(TILE_IDS.indexOf(id)), tileMat);
+  mesh.castShadow = P.shadow > 0; mesh.userData.id = id;
+  scene.add(mesh); tiles.push(mesh);
+  return mesh;
+}
+
+// Cena inicial: corrente na mesa, mão do jogador em pé e as costas das pedras dos outros.
+const BOARD = [
+  { id: '6-6', x: 0, z: 0, q: 'cross' },
+  { id: '3-6', x: 1.54, z: 0, q: 'flatFlip' }, { id: '3-3', x: 3.08, z: 0, q: 'cross' }, { id: '3-5', x: 4.62, z: 0, q: 'flat' },
+  { id: '4-6', x: -1.54, z: 0, q: 'flat' }, { id: '1-4', x: -3.08, z: 0, q: 'flat' },
+];
+const HAND = ['5-5', '2-5', '1-2', '0-1', '2-2', '0-4', '1-5'];
+const OTHERS = ['0-0', '0-2', '0-3', '0-5', '0-6', '1-1', '1-3', '1-6', '2-3', '2-4', '2-6', '3-4', '4-4', '4-5', '5-6'];
+const SLOTS = [
+  { x: 6.66, z: 0, q: 'flat' }, { x: -5.12, z: 0, q: 'flat' }, { x: 0, z: -1.54, q: 'cross' }, { x: 0, z: 1.54, q: 'cross' },
+  { x: -7.16, z: 0, q: 'flat' }, { x: 0, z: -3.58, q: 'cross' }, { x: 0, z: 3.58, q: 'cross' },
+];
+const HAND_Z = 8.1, LEAN = 0.4, HAND_Y = TL / 2 * Math.cos(LEAN) + 0.05;
+let hand = [], slot = 0, selected = null;
+
+function handPose(i, n) {
+  const gap = 1.22, x = (i - (n - 1) / 2) * gap;
+  return { p: new THREE.Vector3(x, HAND_Y, HAND_Z), q: standingQuat(0) };
+}
+
+function setup() {
+  for (const t of tiles) { scene.remove(t); t.geometry.dispose(); }
+  tiles.length = 0; tweens.length = 0; slot = 0; selected = null;
+  for (const b of BOARD) {
+    const m = makeTile(b.id); m.position.set(b.x, TH / 2, b.z); m.quaternion.copy(Q[b.q]);
+  }
+  hand = HAND.map((id, i) => { const m = makeTile(id), h = handPose(i, HAND.length); m.position.copy(h.p); m.quaternion.copy(h.q); return m; });
+  OTHERS.forEach((id, k) => {
+    const side = 1 + Math.floor(k / 5), i = k % 5, off = (i - 2) * 1.22;
+    const m = makeTile(id), q = standingQuat(side);
+    const p = side === 1 ? [HAND_Z, HAND_Y, -off] : side === 2 ? [off, HAND_Y, -HAND_Z] : [-HAND_Z, HAND_Y, off];
+    m.position.set(...p); m.quaternion.copy(q);
+  });
+  syncBlobs(); requestRender();
+}
+
+const tmpM = new THREE.Matrix4(), tmpQ = new THREE.Quaternion(), tmpS = new THREE.Vector3(), tmpP = new THREE.Vector3();
+function syncBlobs() {
+  tiles.forEach((t, i) => {
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(t.quaternion);
+    const standing = Math.abs(up.y) < 0.6;
+    const along = new THREE.Vector3(1, 0, 0).applyQuaternion(t.quaternion);
+    const lift = Math.max(0, t.position.y - (standing ? HAND_Y : TH / 2));
+    const grow = 1 + lift * 0.35;
+    const w = (standing ? 1.4 : (Math.abs(along.x) > 0.5 ? TL : TW) * 1.25) * grow;
+    const d = (standing ? 0.7 : (Math.abs(along.x) > 0.5 ? TW : TL) * 1.25) * grow;
+    tmpP.set(t.position.x, -t.position.z, 0.012);
+    tmpM.compose(tmpP, tmpQ.identity(), tmpS.set(w, d, 1));
+    blobs.setMatrixAt(i, tmpM);
+  });
+  blobs.count = tiles.length;
+  blobs.instanceMatrix.needsUpdate = true;
+}
+
+// ---------------------------------------------------------------------------
+// Animações com curvas suaves e pouso com leve acomodação (sem efeito arcade).
+// ---------------------------------------------------------------------------
+const tweens = [];
+const ease = (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+function tween(mesh, toP, toQ, ms, arc = 0, onEnd) {
+  tweens.push({ mesh, fromP: mesh.position.clone(), fromQ: mesh.quaternion.clone(), toP, toQ, ms, arc, t0: performance.now(), onEnd });
+  requestRender();
+}
+function stepTweens(now) {
+  for (let i = tweens.length - 1; i >= 0; i--) {
+    const tw = tweens[i], k = Math.min(1, (now - tw.t0) / tw.ms), e = ease(k);
+    tw.mesh.position.lerpVectors(tw.fromP, tw.toP, e);
+    tw.mesh.position.y += Math.sin(Math.PI * e) * tw.arc;
+    tw.mesh.quaternion.slerpQuaternions(tw.fromQ, tw.toQ, e);
+    if (k >= 1) { tweens.splice(i, 1); tw.onEnd?.(); }
+  }
+}
+
+// Som de pedra no feltro (sintetizado) e vibração curta no Android.
+let audio = null;
+function clack(strength = 1) {
+  try {
+    audio ??= new (window.AudioContext || window.webkitAudioContext)();
+    const t = audio.currentTime;
+    for (const [dt, f, g] of [[0, 2600, 0.5], [0.045, 1700, 0.22]]) {
+      const len = 0.03, buf = audio.createBuffer(1, audio.sampleRate * len, audio.sampleRate), ch = buf.getChannelData(0);
+      for (let i = 0; i < ch.length; i++) ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / ch.length, 3);
+      const src = audio.createBufferSource(); src.buffer = buf;
+      const bp = audio.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = f; bp.Q.value = 1.4;
+      const gain = audio.createGain(); gain.gain.value = g * strength;
+      src.connect(bp).connect(gain).connect(audio.destination); src.start(t + dt);
+    }
+  } catch {}
+  try { navigator.vibrate?.(12); } catch {}
+}
+
+function relayoutHand() {
+  hand.forEach((m, i) => { const h = handPose(i, hand.length); tween(m, h.p, h.q, 260); });
+}
+function select(m) {
+  if (selected && selected !== m) { const i = hand.indexOf(selected), h = handPose(i, hand.length); tween(selected, h.p, h.q, 180); }
+  selected = m;
+  const i = hand.indexOf(m), h = handPose(i, hand.length);
+  tween(m, h.p.clone().add(new THREE.Vector3(0, 0.45, -0.25)), standingQuat(0, 0.12), 180);
+  clack(0.15);
+}
+function play(m) {
+  const s = SLOTS[slot++ % SLOTS.length];
+  hand.splice(hand.indexOf(m), 1); selected = null;
+  const target = new THREE.Vector3(s.x, TH / 2 + 0.06, s.z);
+  tween(m, target, Q[s.q], 680, 2.4, () => {
+    tween(m, new THREE.Vector3(s.x, TH / 2, s.z), Q[s.q], 110, 0, () => clack(1));
+  });
+  relayoutHand();
+  hint.textContent = hand.length ? 'Toque numa pedra para levantar; toque de novo para jogar.' : 'Mão vazia. Toque em Reiniciar para jogar de novo.';
+}
+
+// Toque: levanta, e no segundo toque joga.
+const ray = new THREE.Raycaster(), ptr = new THREE.Vector2();
+let down = null;
+canvas.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
+canvas.addEventListener('pointerup', (e) => {
+  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 12) return;
+  const r = canvas.getBoundingClientRect();
+  ptr.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+  ray.setFromCamera(ptr, camera);
+  const hit = ray.intersectObjects(hand, false)[0];
+  if (!hit) return;
+  if (selected === hit.object) play(hit.object); else select(hit.object);
+});
+
+// ---------------------------------------------------------------------------
+// Câmera: posição do jogador, ajustada para retrato e paisagem.
+// ---------------------------------------------------------------------------
+const VIEW = { target: new THREE.Vector3(0, 0, 1.2), dir: new THREE.Vector3() };
+function resize() {
+  const w = innerWidth, h = innerHeight, a = w / h, portrait = a < 1;
+  renderer.setSize(w, h, false);
+  camera.aspect = a;
+  camera.fov = portrait ? 52 : 38;
+  // Enquadra a largura e a profundidade da mesa; em retrato a moldura pode sair pelas laterais.
+  const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const halfW = portrait ? 8.2 : 12.4, halfH = portrait ? 10.5 : 9.4;
+  const dist = Math.max(halfW / (t * a), halfH / t);
+  const pitch = THREE.MathUtils.degToRad(portrait ? 55 : 50);
+  VIEW.target.set(0, 0, portrait ? 2.4 : 1.4);
+  VIEW.dir.set(0, Math.sin(pitch), Math.cos(pitch));
+  camera.position.copy(VIEW.target).addScaledVector(VIEW.dir, dist);
+  camera.lookAt(VIEW.target);
+  camera.updateProjectionMatrix();
+  requestRender();
+}
+addEventListener('resize', resize);
+
+// ---------------------------------------------------------------------------
+// Laço de desenho sob demanda + medição de fps.
+// ---------------------------------------------------------------------------
+const fpsEl = document.getElementById('fps'), hint = document.getElementById('hint');
+let running = false, frames = [], bench = null;
+function requestRender() { if (!running) { running = true; requestAnimationFrame(frame); } }
+function frame(now) {
+  stepTweens(now);
+  if (bench) {
+    const k = (now - bench.t0) / 1000;
+    camera.position.x = Math.sin(k * 0.6) * 2.2;
+    camera.lookAt(VIEW.target);
+    hand.forEach((m, i) => { m.position.y = HAND_Y + Math.max(0, Math.sin(k * 3 + i)) * 0.35; });
+    bench.times.push(now);
+    if (k >= 10) finishBench();
+  }
+  syncBlobs();
+  renderer.render(scene, camera);
+  frames.push(now); while (frames.length && now - frames[0] > 1000) frames.shift();
+  if (tweens.length || bench) { fpsEl.innerHTML = `<b>${frames.length}</b> fps`; requestAnimationFrame(frame); }
+  else { running = false; frames = []; fpsEl.innerHTML = `parado · <b>0</b> fps`; updateInfo(); }
+}
+
+function finishBench() {
+  const t = bench.times, dts = [];
+  for (let i = 1; i < t.length; i++) dts.push(t[i] - t[i - 1]);
+  dts.sort((a, b) => a - b);
+  const avg = 1000 / (dts.reduce((s, x) => s + x, 0) / dts.length);
+  const p99 = 1000 / dts[Math.floor(dts.length * 0.99)];
+  const ok = avg >= P.target * 0.92 && p99 >= (P.target === 60 ? 30 : 20);
+  result.innerHTML = `<strong>${avg.toFixed(0)} fps</strong> de média e <strong>${p99.toFixed(0)} fps</strong> nos piores momentos (1%), no perfil ${P.name}. `
+    + (ok ? `Dentro da meta de ${P.target} fps.` : `Abaixo da meta de ${P.target} fps; teste o perfil ${PKEY === 'ultra' ? 'Padrão' : 'Leve'}.`)
+    + ` Anote este resultado e o modelo do celular.`;
+  result.classList.add('show');
+  bench = null; benchBtn.disabled = false; benchBtn.textContent = 'Medir de novo';
+  resize(); setup();
+}
+
+const benchBtn = document.getElementById('bench'), result = document.getElementById('result'), info = document.getElementById('info');
+benchBtn.addEventListener('click', () => {
+  if (bench) return;
+  setup(); bench = { t0: performance.now(), times: [] };
+  benchBtn.disabled = true; benchBtn.textContent = 'Medindo…'; result.classList.remove('show');
+  requestRender();
+});
+document.getElementById('reset').addEventListener('click', () => { setup(); hint.textContent = 'Toque numa pedra para levantar; toque de novo para jogar.'; });
+const tog = document.getElementById('tog');
+tog.addEventListener('click', () => { const s = info.classList.toggle('show'); tog.setAttribute('aria-expanded', String(s)); updateInfo(); });
+
+function updateInfo() {
+  if (!info.classList.contains('show')) return;
+  const ri = renderer.info, mb = (atlas.bytes / 1048576).toFixed(1);
+  info.textContent = `Perfil: ${P.name} · GPU: ${GPU} · Densidade: ${DPR.toFixed(2)} de ${(devicePixelRatio || 1).toFixed(2)} · `
+    + `Resolução interna: ${renderer.domElement.width}×${renderer.domElement.height} · Chamadas de desenho: ${ri.render.calls} · `
+    + `Triângulos: ${ri.render.triangles.toLocaleString('pt-BR')} · Atlas das pedras: ~${mb} MB · Sombras: ${P.shadow ? P.shadow + ' px' : 'pré-calculadas'}`;
+}
+
+resize();
+setup();
+}
+</script>
+</body>
+</html>

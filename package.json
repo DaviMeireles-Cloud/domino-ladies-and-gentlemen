@@ -1,0 +1,21 @@
+{
+  "name": "domino-ladies-and-gentlemen",
+  "private": true,
+  "description": "Dominó - Ladies and Gentlemen: dominó online em duplas, regras de Manaus, mesa 3D",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "test": "npm run test --workspaces --if-present && npm run test:db",
+    "test:rules": "npm run test -w @domino/rules",
+    "test:db": "node supabase/tests/test-migration.mjs",
+    "typecheck": "npm run typecheck --workspaces --if-present"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3"
+  }
+}
