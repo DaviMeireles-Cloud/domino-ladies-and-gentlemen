@@ -27,6 +27,8 @@ interface Turtle {
   /** Quadrante do braço: nenhuma pedra dele sai daqui, para não invadir o caminho dos outros. */
   zone: { x0: number; x1: number; y0: number; y1: number };
   turns: number;
+  /** Pedras seguidas em linha reta desde a última curva (evita a "escadinha"). */
+  run: number;
 }
 
 export const ARMS: Arm[] = ['left', 'right', 'up', 'down'];
@@ -43,10 +45,10 @@ function startTurtles(board: Board, hx: number, hy: number): Record<Arm, Turtle>
   const d = board.openingIsDouble;
   const I = Infinity, c = d ? 0.48 : 0.98;
   return {
-    left: { x: d ? -0.5 : -1, y: 0, dx: -1, dy: 0, turns: 0, lim: { nx: -hx, ny: -hy, px: -INNER, py: -INNER }, zone: { x0: -I, x1: -c, y0: -I, y1: 0.52 } },
-    right: { x: d ? 0.5 : 1, y: 0, dx: 1, dy: 0, turns: 0, lim: { px: hx, py: hy, nx: INNER, ny: INNER }, zone: { x0: c, x1: I, y0: -0.52, y1: I } },
-    up: { x: 0, y: -1, dx: 0, dy: -1, turns: 0, lim: { ny: -hy, px: hx, py: -INNER, nx: INNER }, zone: { x0: -1.02, x1: I, y0: -I, y1: -0.98 } },
-    down: { x: 0, y: 1, dx: 0, dy: 1, turns: 0, lim: { py: hy, nx: -hx, ny: INNER, px: -INNER }, zone: { x0: -I, x1: 1.02, y0: 0.98, y1: I } },
+    left: { x: d ? -0.5 : -1, y: 0, dx: -1, dy: 0, turns: 0, run: 9, lim: { nx: -hx, ny: -hy, px: -INNER, py: -INNER }, zone: { x0: -I, x1: -c, y0: -I, y1: 1.02 } },
+    right: { x: d ? 0.5 : 1, y: 0, dx: 1, dy: 0, turns: 0, run: 9, lim: { px: hx, py: hy, nx: INNER, ny: INNER }, zone: { x0: c, x1: I, y0: -1.02, y1: I } },
+    up: { x: 0, y: -1, dx: 0, dy: -1, turns: 0, run: 9, lim: { ny: -hy, px: hx, py: -INNER, nx: INNER }, zone: { x0: -1.02, x1: I, y0: -I, y1: -0.98 } },
+    down: { x: 0, y: 1, dx: 0, dy: 1, turns: 0, run: 9, lim: { py: hy, nx: -hx, ny: INNER, px: -INNER }, zone: { x0: -I, x1: 1.02, y0: 0.98, y1: I } },
   };
 }
 
@@ -71,7 +73,7 @@ function straight(t: Turtle, inner: number, outer: number, key: string): { rect:
   const [v1, v2] = dbl ? [inner, inner] : halves(sign, inner, outer);
   return {
     rect: { cx: t.x + (t.dx * len) / 2, cy: t.y + (t.dy * len) / 2, w: horiz ? 2 : 1, h: horiz ? 1 : 2, v1, v2, key },
-    next: { ...t, x: t.x + t.dx * len, y: t.y + t.dy * len },
+    next: { ...t, x: t.x + t.dx * len, y: t.y + t.dy * len, run: t.run + 1 },
   };
 }
 
@@ -82,7 +84,7 @@ function turn(t: Turtle, inner: number, outer: number, key: string, cw: boolean)
   const [v1, v2] = halves(horiz ? tx : ty, inner, outer);
   return {
     rect: { cx: t.x + t.dx * 0.5 + tx * 0.5, cy: t.y + t.dy * 0.5 + ty * 0.5, w: horiz ? 2 : 1, h: horiz ? 1 : 2, v1, v2, key },
-    next: { ...t, x: t.x + t.dx * 0.5 + tx * 1.5, y: t.y + t.dy * 0.5 + ty * 1.5, dx: tx, dy: ty, turns: t.turns + 1 },
+    next: { ...t, x: t.x + t.dx * 0.5 + tx * 1.5, y: t.y + t.dy * 0.5 + ty * 1.5, dx: tx, dy: ty, turns: t.turns + 1, run: 0 },
   };
 }
 
@@ -90,8 +92,24 @@ function inZone(r: Rect, z: Turtle['zone']): boolean {
   return r.cx - r.w / 2 >= z.x0 && r.cx + r.w / 2 <= z.x1 && r.cy - r.h / 2 >= z.y0 && r.cy + r.h / 2 <= z.y1;
 }
 
+/**
+ * Duas pedras paralelas encostadas pelo lado comprido (um "U" fechado) ficam erradas na mesa:
+ * cada pedra só pode encostar na anterior pela ponta.
+ */
+export function sideBySide(a: Rect, b: Rect): boolean {
+  const ah = a.w > a.h, bh = b.w > b.h;
+  if (ah !== bh || a.w === a.h) return false;
+  if (ah) {
+    const ov = Math.min(a.cx + a.w / 2, b.cx + b.w / 2) - Math.max(a.cx - a.w / 2, b.cx - b.w / 2);
+    return ov > 0.4 && Math.abs(Math.abs(a.cy - b.cy) - (a.h + b.h) / 2) < 0.2;
+  }
+  const ov = Math.min(a.cy + a.h / 2, b.cy + b.h / 2) - Math.max(a.cy - a.h / 2, b.cy - b.h / 2);
+  return ov > 0.4 && Math.abs(Math.abs(a.cx - b.cx) - (a.w + b.w) / 2) < 0.2;
+}
+
 function clash(r: Rect, others: Rect[], prev: Rect | undefined, zone?: Turtle['zone'], arm?: Arm): boolean {
   if (zone && !inZone(r, zone)) return true;
+  if (prev && sideBySide(r, prev)) return true;
   const m = 0.12;
   for (const o of others) {
     if (o === prev || (arm && o.key === `reserved-${arm}`)) continue;
@@ -127,9 +145,15 @@ function step(t: Turtle, inner: number, outer: number, key: string, prev: Rect, 
   // senão ela se fecha num caracol e fica sem saída; a mesa diminui o zoom para caber.
   const out = (o: { next: Turtle }): boolean => o.next.dx * t.x + o.next.dy * t.y > 0;
   const okTurn = (o: { next: Turtle }, isCw: boolean): boolean => (t.turns < 2 ? isCw || out(o) : out(o));
-  const options = (inside
+  // Logo depois de uma curva, segue reto (se couber); fora da borda, prefere seguir para fora
+  // a virar de novo, para a fileira não fazer "escadinha".
+  const options = (t.run === 0
     ? [s, cw, ccw].filter((o) => o === s || okTurn(o, o === cw))
-    : [cw, ccw, s].filter((o) => (o === s ? out(s) : okTurn(o, o === cw)))
+    : inside
+      ? [s, cw, ccw].filter((o) => o === s || okTurn(o, o === cw))
+      : t.turns < 2
+        ? [cw, ccw, s].filter((o) => (o === s ? out(s) : okTurn(o, o === cw)))
+        : [s, cw, ccw].filter((o) => (o === s ? out(s) : okTurn(o, o === cw)))
   );
   if (!options.length) options.push(s, cw, ccw);
   const free = options.filter((o) => !clash(o.rect, all, prev, t.zone, arm));

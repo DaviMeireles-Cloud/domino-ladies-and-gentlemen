@@ -47,6 +47,8 @@ export interface NetView extends PlayerView {
   revealed: string[][] | null;
   /** Tempo que falta para a vez atual, em ms (null se ninguém está no relógio). */
   turnMsLeft: number | null;
+  /** Muda a cada passagem de vez (para o relógio e o aviso de "sua vez"). */
+  turnSerial: number;
   isHost: boolean;
 }
 

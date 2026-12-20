@@ -55,6 +55,9 @@ export class Arbiter {
   seats: SeatInfo[];
   private timers: number[] = [];
   private deadline: number | null = null;
+  /** Conta as passagens de vez: o relógio de 20 s só recomeça quando ela muda. */
+  private turnSerial = 0;
+  private deadlineSerial = -1;
   private galoDecision = new Map<string, boolean>();
   private nextHandTimer: number | null = null;
 
@@ -112,6 +115,7 @@ export class Arbiter {
     this.seats = this.seats.map((s) => (s.kind === 'vago' ? { name: BOT_NAMES[b++] ?? 'Robô', kind: 'robo', playerId: null, online: true } : s));
     const m = createMatch(secureSeed());
     this.state = m.state;
+    this.turnSerial++;
     this.schedule();
     this.broadcastAll(m.events);
   }
@@ -121,6 +125,7 @@ export class Arbiter {
     const m = createMatch(secureSeed());
     this.state = m.state;
     this.galoDecision.clear();
+    this.turnSerial++;
     this.schedule();
     this.broadcastAll(m.events);
   }
@@ -165,6 +170,7 @@ export class Arbiter {
   private run(cmd: Command, from: number | null): boolean {
     if (!this.state) return false;
     const res = apply(this.state, cmd);
+    if (res.ok && ['PLAY', 'PASS', 'TIMEOUT', 'START_NEXT_HAND', 'CHOOSE_FIVE_DOUBLES'].includes(cmd.type)) this.turnSerial++;
     if (!res.ok) {
       if (from !== null && this.seats[from]?.kind !== 'robo' && cmd.type !== 'TIMEOUT') this.o.send(from, { t: 'erro', erro: res.error });
       return false;
@@ -200,6 +206,7 @@ export class Arbiter {
       doublesDealtMine: h.doublesDealt[s],
       revealed: h.phase === 'ended' ? h.hands.map((x) => x.map(tileId)) : null,
       turnMsLeft: this.deadline ? Math.max(0, this.deadline - Date.now()) : null,
+      turnSerial: this.turnSerial,
       isHost: seat === 0,
     };
   }
@@ -233,7 +240,6 @@ export class Arbiter {
   private clearTimers(): void {
     this.timers.forEach(clearTimeout);
     this.timers = [];
-    this.deadline = null;
   }
   private isBot(seat: number): boolean { return this.seats[seat]?.kind === 'robo'; }
 
@@ -242,8 +248,9 @@ export class Arbiter {
     const st = this.state;
     if (!st) return;
     const h = st.hand;
-    if (st.status !== 'playing') return;
+    if (st.status !== 'playing') { this.deadline = null; return; }
     if (h.phase !== 'playing') {
+      this.deadline = null;
       // A próxima mão começa sozinha (o anfitrião pode adiantar).
       if (this.nextHandTimer === null) {
         this.nextHandTimer = window.setTimeout(() => {
@@ -271,14 +278,18 @@ export class Arbiter {
     }
 
     const turn = h.turn;
+    if (this.isBot(turn)) this.deadline = null;
     if (this.isBot(turn)) {
       let delay = 850 + Math.random() * 650;
       if (pc && !this.isBot(pc.seat)) delay = 5000; // dá tempo de a pessoa contar
       this.later(delay, () => this.botPlay(turn));
     } else {
       // Pessoa (anfitrião ou convidado, conectado ou não): tempo da regra (20 s), depois jogada automática.
-      const ms = st.config.turnSeconds * 1000;
-      this.deadline = Date.now() + ms;
+      if (this.deadline === null || this.deadlineSerial !== this.turnSerial) {
+        this.deadline = Date.now() + st.config.turnSeconds * 1000;
+        this.deadlineSerial = this.turnSerial;
+      }
+      const ms = Math.max(0, this.deadline - Date.now());
       this.timers.push(window.setTimeout(() => this.run({ type: 'TIMEOUT', seat: turn }, null), ms));
     }
   }

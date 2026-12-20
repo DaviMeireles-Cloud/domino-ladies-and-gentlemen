@@ -1,24 +1,25 @@
 /**
- * Desenho das pedras, plano (vista de cima), no estilo da referência do usuário:
- * marfim liso, borda bege fina, bolinhas pretas grandes, linha central fina e um pino
- * dourado pequeno. Sem sombra e sem espessura. Cada pedra é desenhada uma vez por tamanho.
+ * Desenho das pedras, plano (vista de cima), no estilo das referências do usuário:
+ * marfim liso, borda bege fina, bolinhas pretas com folga até a borda, linha central fina
+ * e um pino dourado pequeno. Só uma sombra discreta na mesa. Cada pedra é desenhada uma
+ * vez por tamanho.
  */
 
 /** Posição das bolinhas dentro de meia pedra (quadrado 0..1). */
 const PIPS: Record<number, [number, number][]> = {
   0: [],
   1: [[0.5, 0.5]],
-  2: [[0.26, 0.26], [0.74, 0.74]],
-  3: [[0.26, 0.26], [0.5, 0.5], [0.74, 0.74]],
-  4: [[0.26, 0.26], [0.74, 0.26], [0.26, 0.74], [0.74, 0.74]],
-  5: [[0.26, 0.26], [0.74, 0.26], [0.5, 0.5], [0.26, 0.74], [0.74, 0.74]],
-  6: [[0.27, 0.22], [0.73, 0.22], [0.27, 0.5], [0.73, 0.5], [0.27, 0.78], [0.73, 0.78]],
+  2: [[0.2, 0.2], [0.8, 0.8]],
+  3: [[0.2, 0.2], [0.5, 0.5], [0.8, 0.8]],
+  4: [[0.2, 0.2], [0.8, 0.2], [0.2, 0.8], [0.8, 0.8]],
+  5: [[0.2, 0.2], [0.8, 0.2], [0.5, 0.5], [0.2, 0.8], [0.8, 0.8]],
+  6: [[0.2, 0.14], [0.8, 0.14], [0.2, 0.5], [0.8, 0.5], [0.2, 0.86], [0.8, 0.86]],
 };
 
-const FACE = '#f6f0e1';
-const EDGE = '#cbb993';
-const LINE = '#b9a882';
-const PIP = '#141110';
+const FACE = '#f4eedf';
+const EDGE = '#d3c4a3';
+const LINE = '#bcae8d';
+const PIP = '#1c1a18';
 
 function rr(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
   ctx.beginPath();
@@ -31,9 +32,10 @@ function rr(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: n
 }
 
 function half(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, value: number, transpose: boolean): void {
-  const pad = s * 0.08;
+  // Como na referência: bolinhas menores e com folga até a borda e até a linha do meio.
+  const pad = s * 0.2;
   const inner = s - pad * 2;
-  const r = s * 0.112;
+  const r = s * 0.085;
   ctx.fillStyle = PIP;
   for (const [px, py] of PIPS[value] ?? []) {
     const [u, v] = transpose ? [py, px] : [px, py];
@@ -44,7 +46,7 @@ function half(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, va
 }
 
 export interface TileArtOptions {
-  /** Mantido por compatibilidade: as pedras agora são planas, sem sombra. */
+  /** Sombra discreta embaixo da pedra (mesa). */
   shadow?: boolean;
   back?: boolean;
 }
@@ -53,8 +55,20 @@ export interface TileArtOptions {
 export function paintTile(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, v1: number, v2: number, opt: TileArtOptions = {}): void {
   const horiz = w > h;
   const short = Math.min(w, h);
-  const bw = Math.max(1, short * 0.035);
-  const r = short * 0.12;
+  const bw = Math.max(1, short * 0.03);
+  const r = short * 0.14;
+
+  // Sombra discreta embaixo, como na referência (só na mesa).
+  if (opt.shadow) {
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,.38)';
+    ctx.shadowBlur = short * 0.12;
+    ctx.shadowOffsetY = short * 0.05;
+    ctx.fillStyle = FACE;
+    rr(ctx, x + bw / 2, y + bw / 2, w - bw, h - bw, r);
+    ctx.fill();
+    ctx.restore();
+  }
 
   // Face e borda.
   ctx.fillStyle = FACE;
@@ -70,8 +84,8 @@ export function paintTile(ctx: CanvasRenderingContext2D, x: number, y: number, w
   ctx.lineWidth = Math.max(1, short * 0.022);
   ctx.lineCap = 'round';
   ctx.beginPath();
-  if (horiz) { ctx.moveTo(x + w / 2, y + h * 0.12); ctx.lineTo(x + w / 2, y + h * 0.88); }
-  else { ctx.moveTo(x + w * 0.12, y + h / 2); ctx.lineTo(x + w * 0.88, y + h / 2); }
+  if (horiz) { ctx.moveTo(x + w / 2, y + h * 0.16); ctx.lineTo(x + w / 2, y + h * 0.84); }
+  else { ctx.moveTo(x + w * 0.16, y + h / 2); ctx.lineTo(x + w * 0.84, y + h / 2); }
   ctx.stroke();
 
   // Pontos.
@@ -86,7 +100,7 @@ export function paintTile(ctx: CanvasRenderingContext2D, x: number, y: number, w
   }
 
   // Pino dourado pequeno.
-  const pr = short * 0.06;
+  const pr = short * 0.055;
   const cx = x + w / 2, cy = y + h / 2;
   const g = ctx.createRadialGradient(cx - pr * 0.35, cy - pr * 0.35, pr * 0.1, cx, cy, pr);
   g.addColorStop(0, '#f6dc97');
@@ -99,21 +113,22 @@ export function paintTile(ctx: CanvasRenderingContext2D, x: number, y: number, w
 
 const cache = new Map<string, HTMLCanvasElement>();
 
-/** Pedra pronta em cache. Retorna a imagem e a margem em pixels (zero: sem sombra). */
-export function tileImage(v1: number, v2: number, wPx: number, hPx: number, _shadow = false): { img: HTMLCanvasElement; pad: number } {
+/** Pedra pronta em cache, com margem para a sombra discreta. */
+export function tileImage(v1: number, v2: number, wPx: number, hPx: number, shadow = true): { img: HTMLCanvasElement; pad: number } {
   const w = Math.max(4, Math.round(wPx));
   const h = Math.max(4, Math.round(hPx));
-  const key = `${v1}|${v2}|${w}x${h}`;
+  const pad = shadow ? Math.ceil(Math.min(w, h) * 0.22) : 0;
+  const key = `${v1}|${v2}|${w}x${h}|${pad}`;
   let img = cache.get(key);
   if (!img) {
     if (cache.size > 400) cache.clear();
     img = document.createElement('canvas');
-    img.width = w;
-    img.height = h;
-    paintTile(img.getContext('2d')!, 0, 0, w, h, v1, v2);
+    img.width = w + pad * 2;
+    img.height = h + pad * 2;
+    paintTile(img.getContext('2d')!, pad, pad, w, h, v1, v2, { shadow });
     cache.set(key, img);
   }
-  return { img, pad: 0 };
+  return { img, pad };
 }
 
 /** Textura de feltro (ruído fino) e de madeira, geradas no aparelho. */

@@ -13,6 +13,7 @@ import { bounds, layoutBoard, openingRect, targetRect, type Layout, type Rect } 
 import { feltNoise, paintTile, tileImage, woodGrain } from './tile-art';
 import { cleanCode, cleanName, type ClientAction, type NetView, type SeatPublic } from './net/protocol';
 import { loadSession, Room } from './net/room';
+import { playClack, playDeal, playError, playKnock, playPoints, playRooster, playTick, playTimerTick, playYourTurn, setSound, soundOn, unlockOnFirstTouch } from './sounds';
 
 const $ = <T extends HTMLElement>(s: string): T => document.querySelector(s) as T;
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -31,7 +32,6 @@ let targets: { arm: Arm | 'opening'; rect: Rect }[] = [];
 let hiddenKey: string | null = null;
 let lastKey: string | null = null;
 let announce4 = false;
-let soundOn = true;
 let sheetOpen = false;
 let fiveShownFor = -1;
 
@@ -55,31 +55,8 @@ function act(a: ClientAction): void { room.act(a); }
 // ---------------------------------------------------------------------------
 // Som e vibração
 // ---------------------------------------------------------------------------
-let audio: AudioContext | null = null;
-function clack(strength = 1): void {
-  if (!soundOn) return;
-  try {
-    audio ??= new AudioContext();
-    const t = audio.currentTime;
-    for (const [dt, f, g] of [[0, 2400, 0.45], [0.04, 1500, 0.2]] as const) {
-      const len = 0.035;
-      const buf = audio.createBuffer(1, Math.floor(audio.sampleRate * len), audio.sampleRate);
-      const ch = buf.getChannelData(0);
-      for (let i = 0; i < ch.length; i++) ch[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / ch.length, 3);
-      const src = audio.createBufferSource();
-      src.buffer = buf;
-      const bp = audio.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.value = f;
-      bp.Q.value = 1.3;
-      const gain = audio.createGain();
-      gain.gain.value = g * strength;
-      src.connect(bp).connect(gain).connect(audio.destination);
-      src.start(t + dt);
-    }
-  } catch { /* sem som */ }
-  try { navigator.vibrate?.(10); } catch { /* sem vibração */ }
-}
+unlockOnFirstTouch();
+const clack = (strength = 1): void => { if (strength < 0.5) playTick(); else playClack(strength); };
 
 // ---------------------------------------------------------------------------
 // Texturas e topo da mesa
@@ -92,9 +69,11 @@ for (const p of [1, 2, 3]) {
   const el = document.createElement('div');
   el.className = `chip pos-${p}`;
   el.dataset.pos = String(p);
+  // Como na referência: etiqueta da dupla no alto, avatar, nome e a situação (jogando, segundos, última pedra).
   el.innerHTML = `
+    <span class="tag">${p === 2 ? 'Parceiro' : 'Adversário'}</span>
     <div class="av"><span></span><i class="ring"></i></div>
-    <div class="who"><small></small><b></b><span class="backs"></span></div>
+    <div class="who"><b></b><small class="state"></small><span class="backs"></span></div>
     <em class="bubble" hidden></em>`;
   chipsEl.append(el);
 }
@@ -222,17 +201,31 @@ function tileSize(): { w: number; h: number } {
   return { w, h: w * 2 };
 }
 
+/** Ordem das pedras na mão escolhida pelo jogador (arrastando para o lado). */
+let handOrder: string[] = [];
+let dealing = false;
+
+function orderedHand(): Tile[] {
+  const ids = view?.myTiles ?? [];
+  const kept = handOrder.filter((id) => ids.includes(id));
+  const added = ids.filter((id) => !kept.includes(id));
+  handOrder = [...kept, ...added];
+  return handOrder.map(parseTileId).filter((t): t is Tile => !!t);
+}
+
 function renderTray(): void {
-  const hand = (view?.myTiles ?? []).map(parseTileId).filter((t): t is Tile => !!t);
+  if (sorting) return; // não redesenha no meio de um arraste
+  const hand = orderedHand();
   const { w, h } = tileSize();
   tray.replaceChildren();
-  for (const t of hand) {
+  hand.forEach((t, i) => {
     const id = tileId(t);
     const b = document.createElement('button');
     b.className = 'tile';
     b.dataset.id = id;
     b.setAttribute('aria-label', `Pedra ${t.a} e ${t.b}`);
     if (selected && tileId(selected) === id) b.classList.add('sel');
+    if (dealing && !reduced) { b.classList.add('deal'); b.style.animationDelay = `${i * 70}ms`; }
     const c = document.createElement('canvas');
     c.width = Math.round(w * DPR);
     c.height = Math.round(h * DPR);
@@ -242,7 +235,7 @@ function renderTray(): void {
     b.append(c);
     attachTileInput(b, t);
     tray.append(b);
-  }
+  });
 }
 
 function renderChips(): void {
@@ -256,26 +249,66 @@ function renderChips(): void {
     const off = !view.online[seat] && !robot;
     el.querySelector('.av span')!.textContent = name.charAt(0).toUpperCase();
     el.querySelector('.who b')!.textContent = name;
-    el.querySelector('.who small')!.textContent = off ? 'fora do ar' : p === 2 ? 'Parceiro' : robot ? 'Robô' : 'Adversário';
+    const playing = view.hand.phase === 'playing' && view.hand.turn === seat && view.status === 'playing';
+    el.dataset.state = off ? 'fora do ar' : playing ? 'jogando' : n === 1 && view.hand.phase === 'playing' ? 'Última pedra' : robot ? 'robô' : '';
+    el.querySelector('.state')!.textContent = el.dataset.state;
     el.querySelector('.backs')!.innerHTML = `${'<i></i>'.repeat(n)}<span>${n}</span>`;
     el.classList.toggle('off', off);
-    el.classList.toggle('turn', view.hand.phase === 'playing' && view.hand.turn === seat && view.status === 'playing');
+    el.classList.toggle('last', n === 1 && view.hand.phase === 'playing');
+    el.classList.toggle('turn', playing);
   }
 }
 
+/** Fim da vez atual (relógio deste aparelho), a partir do tempo restante enviado pelo árbitro. */
+let turnEndsAt: number | null = null;
+let turnKey = '';
+
 function restartClock(): void {
   for (const r of document.querySelectorAll<HTMLElement>('.ring.run, #timer.run')) r.classList.remove('run');
-  if (!view || view.status !== 'playing' || view.hand.phase !== 'playing') return;
+  if (!view || view.status !== 'playing' || view.hand.phase !== 'playing') { turnEndsAt = null; updateClock(); return; }
   const turn = view.hand.turn;
-  const el = turn === me() ? $('#timer') : chipsEl.querySelector<HTMLElement>(`.pos-${pos(turn)} .ring`);
-  if (!el) return;
   const total = turnMs();
   const left = view.turnMsLeft ?? total;
+  turnEndsAt = Date.now() + Math.min(total, left);
+  const key = `${view.turnSerial}`;
+  if (key !== turnKey) {
+    turnKey = key;
+    lastTick = -1;
+    if (turn === me() && !sheetOpen) playYourTurn();
+  }
+  const el = turn === me() ? $('#timer') : chipsEl.querySelector<HTMLElement>(`.pos-${pos(turn)} .ring`);
+  if (!el) return;
   el.style.animationDuration = `${total}ms`;
   el.style.animationDelay = `${-(total - Math.min(total, left))}ms`;
   void el.offsetWidth;
   el.classList.add('run');
+  updateClock();
 }
+
+/** Segundos restantes visíveis: "Sua vez de jogar! 18 s" e "jogando · 14 s" no jogador da vez. */
+let lastTick = -1;
+function updateClock(): void {
+  const pill = $('#turnPill');
+  if (!view || turnEndsAt === null || view.hand.phase !== 'playing' || view.status !== 'playing') {
+    pill.hidden = true;
+    return;
+  }
+  const secs = Math.max(0, Math.ceil((turnEndsAt - Date.now()) / 1000));
+  const turn = view.hand.turn;
+  const human = view.kinds[turn] !== 'robo';
+  if (turn === me()) {
+    pill.hidden = false;
+    pill.querySelector('b')!.textContent = view.hand.board ? 'Sua vez de jogar!' : 'Sua saída!';
+    pill.querySelector('.secs')!.textContent = `${secs} s`;
+    pill.classList.toggle('hurry', secs <= 5);
+    if (secs <= 5 && secs > 0 && secs !== lastTick) { lastTick = secs; playTimerTick(); }
+  } else {
+    pill.hidden = true;
+    const chip = chipsEl.querySelector<HTMLElement>(`.pos-${pos(turn)} .state`);
+    if (chip) chip.textContent = human ? `jogando · ${secs} s` : 'jogando';
+  }
+}
+setInterval(updateClock, 250);
 
 function renderBar(): void {
   if (!view) return;
@@ -283,6 +316,8 @@ function renderBar(): void {
   const mine = isMyTurn();
   $('#s0').textContent = String(view.scores[view.team]);
   $('#s1').textContent = String(view.scores[1 - view.team]);
+  $('#p0').style.width = `${Math.min(100, (view.scores[view.team] / view.targetScore) * 100)}%`;
+  $('#p1').style.width = `${Math.min(100, (view.scores[1 - view.team] / view.targetScore) * 100)}%`;
   $('#handLabel').textContent = `${view.code ? `Sala ${view.code} · ` : ''}Mão ${h.number} · até ${view.targetScore}`;
   document.body.classList.toggle('my-turn', mine);
   $('#meInitial').textContent = (view.names[me()] || 'V').charAt(0).toUpperCase();
@@ -291,7 +326,7 @@ function renderBar(): void {
     : h.phase === 'ended'
       ? 'Fim da mão'
       : mine
-        ? (selected ? 'Toque na ponta onde quer jogar' : 'Sua vez de jogar!')
+        ? (selected ? 'Toque na ponta onde quer jogar' : 'Escolha uma pedra')
         : `Vez de ${nameOf(h.turn)}`;
   passBtn.disabled = !mine || !h.board;
   galoBtn.disabled = h.phase !== 'playing' || view.status !== 'playing';
@@ -335,6 +370,7 @@ function renderAll(): void {
  */
 let msgTimer = 0;
 function toast(text: string, kind: 'gold' | 'plain' | 'bad' = 'plain'): void {
+  if (kind === 'bad') playError();
   statusEl.textContent = text;
   statusEl.dataset.kind = kind;
   statusEl.classList.add('msg');
@@ -371,6 +407,7 @@ function gain(team: number, points: number): void {
   const el = $(team === view.team ? '#g0' : '#g1');
   const now = Date.now();
   const recent = Number(el.dataset.at ?? 0) > now - 400;
+  if (!recent) playPoints(points >= 50);
   const total = (recent ? Number(el.dataset.v ?? 0) : 0) + points;
   el.dataset.v = String(total);
   el.dataset.at = String(now);
@@ -469,7 +506,12 @@ async function playEvents(events: GameEvent[], prevBoard: NetView['hand']['board
       case 'HAND_DEALT':
         if (sheetOpen) closeSheet();
         selected = null; targets = []; lastKey = null; announce4 = false;
+        handOrder = [];
+        handLog = [{}, {}];
+        dealing = true;
         renderAll();
+        dealing = false;
+        playDeal();
         if (ev.hand > 1) toast(`Mão ${ev.hand}: ${ev.starter === me() ? 'você sai' : `${nameOf(ev.starter)} sai`}`);
         break;
       case 'TILE_PLAYED': {
@@ -499,7 +541,8 @@ async function playEvents(events: GameEvent[], prevBoard: NetView['hand']['board
         break;
       }
       case 'PASSED':
-        bubble(ev.seat, ev.seat === me() ? (ev.auto ? 'Tempo esgotado: você passou' : 'Você passou') : 'Passou');
+        playKnock();
+        bubble(ev.seat, ev.seat === me() ? (ev.auto ? 'Tempo esgotado: você passou' : 'Você passou') : 'Passo');
         break;
       case 'PASS_POINTS':
         break; // os pontos aparecem como "+20" ao lado do placar
@@ -507,13 +550,15 @@ async function playEvents(events: GameEvent[], prevBoard: NetView['hand']['board
         toast(`${ev.seat === me() ? 'Você passou' : `${nameOf(ev.seat)} passou`} com pedra na mão: partida perdida`, 'bad');
         break;
       case 'COUNT_CHOSEN':
-        // Acertou: só o "+15" ao lado do placar. Errou: avisa qual era a conta.
+        // Acertou: só o "+15" ao lado do placar (e no jogador, como na referência). Errou: avisa qual era a conta.
         if (ev.seat === me() && !ev.correct) toast(`Conta errada: era ${ev.truePoints || 'sem pontos'}`, 'bad');
+        else if (ev.seat !== me() && ev.correct && ev.truePoints) bubble(ev.seat, `+${ev.truePoints}`);
         break;
       case 'COUNT_EXPIRED':
         if (ev.seat === me() && ev.lostPoints) toast(`Não marcou a tempo: perdeu ${ev.lostPoints}`, 'bad');
         break;
       case 'GALO_CALLED':
+        playRooster();
         bubble(ev.seat, 'Galo!');
         break;
       case 'GALO_RESOLVED':
@@ -534,10 +579,14 @@ async function playEvents(events: GameEvent[], prevBoard: NetView['hand']['board
       case 'OPENING_WITHOUT_DOUBLE':
         toast(`${ev.seat === me() ? 'Você está' : `${nameOf(ev.seat)} está`} sem carroça para sair`);
         break;
-      case 'POINTS':
+      case 'POINTS': {
         bump(ev.to);
         gain(ev.to, ev.points);
+        const cat = CATEGORY[ev.reason] ?? 'Outros';
+        const log = handLog[ev.to]!;
+        log[cat] = (log[cat] ?? 0) + ev.points;
         break;
+      }
       case 'DOMINO':
       case 'BLOCKED':
         await sleep(fast ? 10 : 900);
@@ -552,6 +601,24 @@ async function playEvents(events: GameEvent[], prevBoard: NetView['hand']['board
     }
   }
 }
+
+/** Pontos de cada dupla nesta mão, por tipo (para o resumo do fim da mão). */
+let handLog: Record<string, number>[] = [{}, {}];
+const CATEGORY: Record<string, string> = {
+  'pontos da mesa': 'Pontas',
+  'passe simples': 'Passes',
+  garagem: 'Garagem',
+  'batida de carroça': 'Batida de carroça',
+  galo: 'Galo',
+  'galo não cantado': 'Galo',
+  'galo cantado sem acontecer': 'Galo',
+  'galo sem ter dado galo': 'Galo',
+  'contagem errada': 'Conta errada',
+  '4 carroças': 'Carroças',
+  '5 carroças': 'Carroças',
+  'saída sem carroça': 'Saída',
+  'jogo fechado': 'Jogo fechado',
+};
 
 const ERR: Record<string, string> = {
   'tile-does-not-fit': 'Essa pedra não encaixa nas pontas',
@@ -642,53 +709,111 @@ board.addEventListener('click', (e) => {
   }
 });
 
+let sorting = false;
+
+/** Move a pedra dentro da mão com animação suave (as outras abrem espaço). */
+function moveInTray(btn: HTMLElement, clientX: number): void {
+  // Mede pelo lugar de cada pedra no layout (offsetLeft), que ignora as animações em andamento.
+  const others = [...tray.querySelectorAll<HTMLElement>('.tile')].filter((x) => x !== btn);
+  const parent = (btn.offsetParent as HTMLElement | null) ?? tray;
+  const x = clientX - parent.getBoundingClientRect().left;
+  let index = others.length;
+  for (let i = 0; i < others.length; i++) {
+    const o = others[i]!;
+    if (x < o.offsetLeft + o.offsetWidth / 2) { index = i; break; }
+  }
+  // A pedra já está antes de others[index]: nada muda.
+  if ([...tray.children].indexOf(btn) === index) return;
+  const before = new Map(others.map((o) => [o, o.offsetLeft]));
+  tray.insertBefore(btn, others[index] ?? null);
+  for (const o of others) {
+    const dx = before.get(o)! - o.offsetLeft;
+    if (!dx) continue;
+    o.animate([{ transform: `translateX(${dx}px)` }, { transform: 'translateX(0)' }], { duration: reduced ? 1 : 160, easing: 'ease-out' });
+  }
+}
+
 function attachTileInput(btn: HTMLButtonElement, t: Tile): void {
   let start: { x: number; y: number; id: number } | null = null;
   let ghost: HTMLCanvasElement | null = null;
-  let dragging = false;
+  let mode: 'sort' | 'play' | null = null;
+
+  const makeGhost = (): HTMLCanvasElement => {
+    const src = btn.querySelector('canvas')!;
+    const g = document.createElement('canvas');
+    g.className = 'ghost';
+    g.width = src.width;
+    g.height = src.height;
+    g.getContext('2d')!.drawImage(src, 0, 0);
+    g.style.width = src.style.width;
+    g.style.height = src.style.height;
+    document.body.append(g);
+    return g;
+  };
+  const place = (e: PointerEvent): void => {
+    if (!ghost) return;
+    const tilt = mode === 'sort' ? -7 : -4;
+    ghost.style.transform = `translate(${e.clientX - ghost.offsetWidth / 2}px, ${e.clientY - ghost.offsetHeight * 0.75}px) rotate(${tilt}deg) scale(1.12)`;
+  };
 
   btn.addEventListener('pointerdown', (e) => {
-    if (!isMyTurn()) return;
+    if (!view || sheetOpen) return;
     start = { x: e.clientX, y: e.clientY, id: e.pointerId };
-    dragging = false;
+    mode = null;
+    // Acompanha o dedo pela tela inteira: mudar a pedra de lugar na bandeja solta o toque preso nela.
+    addEventListener('pointermove', move);
+    addEventListener('pointerup', end);
+    addEventListener('pointercancel', end);
   });
-  btn.addEventListener('pointermove', (e) => {
+  const move = (e: PointerEvent): void => {
     if (!start || e.pointerId !== start.id) return;
-    if (!dragging && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8) {
-      if (!(selected && tileId(selected) === tileId(t)) && !selectTile(t)) { start = null; return; }
-      dragging = true;
-      btn.setPointerCapture(e.pointerId);
-      const src = btn.querySelector('canvas')!;
-      ghost = document.createElement('canvas');
-      ghost.className = 'ghost';
-      ghost.width = src.width;
-      ghost.height = src.height;
-      ghost.getContext('2d')!.drawImage(src, 0, 0);
-      ghost.style.width = src.style.width;
-      ghost.style.height = src.style.height;
-      document.body.append(ghost);
-      btn.classList.add('lifted');
+    const dx = e.clientX - start.x, dy = e.clientY - start.y;
+    if (!mode && Math.hypot(dx, dy) > 8) {
+      // Para cima na sua vez: jogar. Para o lado (ou fora da vez): ordenar a mão.
+      const up = dy < -12 && Math.abs(dy) > Math.abs(dx);
+      if (up && isMyTurn() && ((selected && tileId(selected) === tileId(t)) || selectTile(t))) mode = 'play';
+      else mode = 'sort';
+      ghost = makeGhost();
+      btn.classList.add(mode === 'sort' ? 'slot' : 'lifted');
+      if (mode === 'sort') { sorting = true; playTick(); }
     }
-    if (dragging && ghost) {
-      ghost.style.transform = `translate(${e.clientX - ghost.offsetWidth / 2}px, ${e.clientY - ghost.offsetHeight * 0.8}px) rotate(-4deg)`;
+    if (!mode) return;
+    place(e);
+    if (mode === 'sort') {
+      moveInTray(btn, e.clientX);
+      // Subiu para a mesa na sua vez: vira jogada.
+      const tr = tray.getBoundingClientRect();
+      if (e.clientY < tr.top - 30 && isMyTurn() && ((selected && tileId(selected) === tileId(t)) || selectTile(t))) {
+        mode = 'play';
+        btn.classList.remove('slot');
+        btn.classList.add('lifted');
+        place(e);
+      }
+    } else if (ghost) {
       ghost.classList.toggle('hot', !!targetAt(e.clientX, e.clientY - ghost.offsetHeight * 0.3));
     }
-  });
+  };
   const end = (e: PointerEvent): void => {
     if (!start || e.pointerId !== start.id) return;
-    const wasDrag = dragging;
+    removeEventListener('pointermove', move);
+    removeEventListener('pointerup', end);
+    removeEventListener('pointercancel', end);
+    const was = mode;
     start = null;
-    dragging = false;
-    btn.classList.remove('lifted');
-    if (wasDrag && ghost) {
-      const gr = ghost.getBoundingClientRect();
-      const over = e.type === 'pointerup' ? targetAt(e.clientX, e.clientY - ghost.offsetHeight * 0.3) : null;
-      ghost.remove();
+    mode = null;
+    btn.classList.remove('lifted', 'slot');
+    if (was) {
+      const gr = ghost?.getBoundingClientRect() ?? null;
+      const over = was === 'play' && e.type === 'pointerup' && ghost ? targetAt(e.clientX, e.clientY - ghost.offsetHeight * 0.3) : null;
+      ghost?.remove();
       ghost = null;
+      // Guarda a ordem que ficou na bandeja.
+      handOrder = [...tray.querySelectorAll<HTMLElement>('.tile')].map((x) => x.dataset.id!);
+      if (sorting) { sorting = false; playTick(); }
       if (over) playSelected(over.arm, gr);
       return;
     }
-    if (e.type !== 'pointerup') return;
+    if (e.type !== 'pointerup' || !isMyTurn()) return;
     // Toque simples: seleciona; tocar de novo na mesma pedra joga se só houver uma ponta.
     if (selected && tileId(selected) === tileId(t)) {
       if (targets.length === 1) playSelected(targets[0]!.arm, btn.getBoundingClientRect());
@@ -697,8 +822,6 @@ function attachTileInput(btn: HTMLButtonElement, t: Tile): void {
       selectTile(t);
     }
   };
-  btn.addEventListener('pointerup', end);
-  btn.addEventListener('pointercancel', end);
 }
 
 passBtn.addEventListener('click', () => { if (isMyTurn()) act({ tipo: 'PASSAR' }); });
@@ -722,7 +845,7 @@ function openSheet(html: string, actions: [string, () => void, boolean?][]): voi
   }));
   sheet.hidden = false;
   (row.querySelector('button.main') as HTMLElement | null)?.focus();
-  if (fast) setTimeout(() => (row.querySelector('button.main') as HTMLElement | null)?.click(), 20);
+  if (fast && !params.has('ver')) setTimeout(() => (row.querySelector('button.main') as HTMLElement | null)?.click(), 20);
 }
 function closeSheet(): void {
   if (!sheetOpen) return;
@@ -732,32 +855,60 @@ function closeSheet(): void {
 }
 
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-function handTiles(seat: number): string {
-  return (view?.revealed?.[seat] ?? []).map((t) => t.replace('-', '|')).join('  ') || '—';
+
+/** Pedrinha desenhada para o resumo (deitada). */
+function miniTile(id: string): string {
+  const t = parseTileId(id);
+  if (!t) return '';
+  const c = document.createElement('canvas');
+  c.width = Math.round(40 * DPR);
+  c.height = Math.round(20 * DPR);
+  paintTile(c.getContext('2d')!, 0, 0, c.width, c.height, t.a, t.b);
+  return `<img class="mini" src="${c.toDataURL()}" alt="${t.a}|${t.b}" width="40" height="20">`;
+}
+
+function teamBlock(t: number, label: string, total: number): string {
+  const parts = Object.entries(handLog[t] ?? {}).map(([k, v]) => `<span>${esc(k)} <b>+${v}</b></span>`).join('');
+  return `<div class="tb ${t === view!.team ? 'us' : 'them'}"><div><small>${label}</small><p>${parts || '<span>Sem pontos</span>'}</p></div><strong>+${total}</strong></div>`;
+}
+
+function playerRows(team: number, winner: number | null): string {
+  const seats = [0, 1, 2, 3].filter((x) => x % 2 === team);
+  const sum = (seat: number): number => (view!.revealed?.[seat] ?? []).reduce((n, id) => n + id.split('-').reduce((m, v) => m + Number(v), 0), 0);
+  const rows = seats.map((seat) => {
+    const tiles = view!.revealed?.[seat] ?? [];
+    const tag = seat === winner ? '<em class="bateu">Bateu</em>' : '';
+    return `<li><span class="nm">${esc(nameOf(seat))}</span>${tag}<span class="tl">${tiles.map(miniTile).join('')}</span><span class="pts">${tiles.length ? `${sum(seat)} pts` : ''}</span></li>`;
+  }).join('');
+  const total = seats.reduce((n, seat) => n + sum(seat), 0);
+  return `<div class="pr"><div class="prh"><small>${team === view!.team ? 'Nós' : 'Eles'}</small><b>${total} pontos na mão</b></div><ul>${rows}</ul></div>`;
 }
 
 function showHandSummary(ev: GameEvent): void {
   if (!view) return;
+  if (view.status !== 'playing') return; // o fim da partida mostra a própria folha
   const hp = view.handPoints;
   const t = view.team;
-  let title = '', detail = '';
+  let title = '', detail = '', winnerSeat: number | null = null;
   if (ev.type === 'DOMINO') {
-    title = `${ev.seat === me() ? 'Você bateu' : `${esc(nameOf(ev.seat))} bateu`}${ev.withDouble ? ' de carroça' : ''}!`;
-    detail = `Garagem: <b>${ev.garage}</b>${ev.withDouble ? ` · batida de carroça: <b>+${ev.doubleBonus}</b>` : ''}`;
+    winnerSeat = ev.seat;
+    title = `${ev.seat === me() ? 'Você bateu' : `${esc(nameOf(ev.seat))} bateu`}${ev.withDouble ? ' de carroça' : ''}`;
+    detail = `Garagem de ${ev.garage} pontos para ${teamName(ev.to)}.`;
   } else if (ev.type === 'BLOCKED') {
     title = 'Jogo fechado';
-    detail = `Nós: ${ev.sums[t]} pontos na mão · Eles: ${ev.sums[1 - t]}. ${ev.winner === null ? 'Empate, ninguém marca.' : `${teamName(ev.winner)} levam <b>${ev.points}</b>.`}`;
+    detail = ev.winner === null ? 'Empate na contagem: ninguém marca.' : `${teamName(ev.winner)} levam ${ev.points} pontos.`;
   }
-  const others = [1, 2, 3].map((p) => seatAt(p)).map((s) => `${esc(nameOf(s))}: ${handTiles(s)}`).join('<br>');
   const html = `
-    <p class="eyebrow">Fim da mão ${view.hand.number}</p>
+    <p class="eyebrow">Mão ${view.hand.number} · Partida até ${view.targetScore}</p>
     <h2>${title}</h2>
     <p>${detail}</p>
-    <div class="handpts"><div><small>Nós nesta mão</small><b>+${hp[t]}</b></div><div><small>Eles nesta mão</small><b>+${hp[1 - t]}</b></div></div>
-    <div class="left"><small>Pedras que sobraram</small><p>${others}<br>Você: ${handTiles(me())}</p></div>
-    <p class="total">Placar: Nós <b>${view.scores[t]}</b> × <b>${view.scores[1 - t]}</b> Eles</p>
-    ${view.status === 'playing' && !view.isHost ? '<p class="note">A próxima mão começa em instantes.</p>' : ''}`;
-  if (view.status !== 'playing') return; // o fim da partida mostra a própria folha
+    <p class="sec">Pontos desta mão</p>
+    ${teamBlock(t, 'Nós', hp[t])}
+    ${teamBlock(1 - t, 'Eles', hp[1 - t])}
+    ${playerRows(t, winnerSeat)}
+    ${playerRows(1 - t, winnerSeat)}
+    <div class="totals"><div class="us"><small>Nós</small><b>${view.scores[t]}</b></div><div class="them"><small>Eles</small><b>${view.scores[1 - t]}</b></div></div>
+    ${view.isHost ? '' : '<p class="note">A próxima mão começa em instantes.</p>'}`;
   openSheet(html, view.isHost
     ? [['Próxima mão', () => act({ tipo: 'PROXIMA_MAO' }), true]]
     : [['Ver a mesa', () => undefined, true]]);
@@ -797,7 +948,7 @@ $('#menuBtn').addEventListener('click', () => {
   const code = view?.code;
   const items: [string, () => void, boolean?][] = [
     ['Voltar ao jogo', () => undefined, true],
-    [soundOn ? 'Desligar o som' : 'Ligar o som', () => { soundOn = !soundOn; }],
+    [soundOn() ? 'Desligar o som' : 'Ligar o som', () => { setSound(!soundOn()); }],
   ];
   if (view?.isHost && room.arbiter) items.push(['Recomeçar partida', () => room.arbiter?.newMatch()]);
   items.push(['Sair da sala', leave]);
@@ -938,8 +1089,9 @@ if (fast && params.has('criar')) {
 }
 
 // Ganchos de teste automatizado.
-const w = window as unknown as { __view?: () => NetView | null; __room?: Room; __firstTarget?: () => { x: number; y: number } | null };
+const w = window as unknown as { __view?: () => NetView | null; __room?: Room; __sounds?: Record<string, () => void>; __firstTarget?: () => { x: number; y: number } | null };
 w.__view = () => view;
+w.__sounds = { playClack, playDeal, playError, playKnock, playPoints, playRooster, playTick, playTimerTick, playYourTurn };
 w.__room = room;
 w.__firstTarget = () => {
   const t = targets[0];
