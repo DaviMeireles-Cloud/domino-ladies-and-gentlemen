@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#140d08">
 <title>Dominó - Ladies and Gentlemen · Mesa</title>
-<meta name="claude:search" content="Mesa jogável do Dominó - Ladies and Gentlemen, dominó em duplas com as regras de Manaus. A mesa é vista de cima, com feltro verde, moldura de nogueira e pedras de marfim. Os outros três jogadores aparecem no topo e a sua mão fica numa bandeja embaixo. Você toca na pedra e depois na ponta, ou arrasta a pedra até a ponta, e joga uma partida até 200 pontos contra três robôs, com a contagem de múltipla escolha, o botão do galo, o botão Passei e 12 segundos por jogada.">
+<meta name="claude:search" content="Dominó em duplas com as regras de Manaus, para jogar com amigos de celular para celular ou sozinho contra robôs. Quem cria a sala recebe um código de 4 letras e os amigos entram com ele. A mesa é vista de cima, com feltro verde, moldura de nogueira e pedras de marfim; você toca na pedra e depois na ponta, ou arrasta. Tem contagem de múltipla escolha, botão do galo, botão Passei e 12 segundos por jogada.">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/cormorant-garamond@5/600.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/inter@5/400.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/inter@5/600.css">
@@ -65,16 +65,17 @@ button:focus-visible { outline: 2px solid var(--gold-2); outline-offset: 2px; }
   border-radius: 14px; background: rgba(6,16,11,.5); border: 1px solid var(--line);
   transition: border-color .2s, box-shadow .2s;
 }
-.chip.seat-2 { border-color: rgba(210,174,108,.35); }
+.chip.pos-2 { border-color: rgba(210,174,108,.35); }
+.chip.off { opacity: .55; }
 .chip.turn { border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold), 0 0 18px rgba(210,174,108,.35); }
 .av {
   position: relative; flex: none; width: 34px; height: 34px; border-radius: 50%;
   display: grid; place-items: center; font: 600 17px/1 var(--serif); color: #fff8ea;
   box-shadow: inset 0 0 0 1.5px rgba(255,240,210,.55);
 }
-.seat-1 .av { background: radial-gradient(circle at 30% 30%, #b04a5a, #5e1f2b); }
-.seat-2 .av { background: radial-gradient(circle at 30% 30%, #3f8f82, #173f39); }
-.seat-3 .av { background: radial-gradient(circle at 30% 30%, #5470a8, #1f2d4f); }
+.pos-1 .av { background: radial-gradient(circle at 30% 30%, #b04a5a, #5e1f2b); }
+.pos-2 .av { background: radial-gradient(circle at 30% 30%, #3f8f82, #173f39); }
+.pos-3 .av { background: radial-gradient(circle at 30% 30%, #5470a8, #1f2d4f); }
 .me .av { background: radial-gradient(circle at 30% 30%, #c49a58, #6b4b1f); }
 .ring {
   position: absolute; inset: -4px; border-radius: 50%; --t: 0;
@@ -82,7 +83,7 @@ button:focus-visible { outline: 2px solid var(--gold-2); outline-offset: 2px; }
   -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px));
           mask: radial-gradient(farthest-side, transparent calc(100% - 3px), #000 calc(100% - 2.5px));
 }
-.ring.run { animation: drain 12s linear forwards; }
+.ring.run { animation-name: drain; animation-duration: 12s; animation-timing-function: linear; animation-fill-mode: forwards; }
 @keyframes drain { from { --t: 1; } to { --t: 0; } }
 .who { display: grid; line-height: 1.15; }
 .who small { font: 600 9px/1.2 var(--sans); letter-spacing: .06em; text-transform: uppercase; color: var(--gold); opacity: .85; }
@@ -136,7 +137,7 @@ button:focus-visible { outline: 2px solid var(--gold-2); outline-offset: 2px; }
 #status { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 body.my-turn #status { color: var(--gold-2); }
 #timer { display: block; height: 3px; border-radius: 3px; background: var(--gold); transform-origin: left; transform: scaleX(0); }
-#timer.run { animation: bar 12s linear forwards; }
+#timer.run { animation-name: bar; animation-duration: 12s; animation-timing-function: linear; animation-fill-mode: forwards; }
 @keyframes bar { from { transform: scaleX(1); } to { transform: scaleX(0); } }
 .act {
   min-height: 44px; padding: 0 14px; border-radius: 12px; font-weight: 600; font-size: 14px;
@@ -190,6 +191,39 @@ body.my-turn #tray { border-color: rgba(210,174,108,.75); box-shadow: 0 0 22px r
 .actions { display: grid; gap: 8px; margin-top: 14px; }
 .actions button { min-height: 50px; border-radius: 14px; border: 1px solid var(--line); background: rgba(244,234,216,.07); font-weight: 600; }
 .actions button.main { background: linear-gradient(#e7c785, #b88e45); color: #26180a; border-color: transparent; }
+.panel .note { font-size: 13px; color: var(--muted); }
+
+/* Aviso de conexão */
+#net { position: fixed; top: calc(env(safe-area-inset-top) + 8px); left: 50%; transform: translateX(-50%); z-index: 80; padding: 7px 14px; border-radius: 999px; font-size: 12px; font-weight: 600; background: rgba(120,40,30,.92); color: #ffe9df; box-shadow: 0 6px 18px rgba(0,0,0,.4); white-space: nowrap; }
+#net.ok { background: rgba(30,90,60,.92); color: #e3fbe9; }
+#net[hidden] { display: none; }
+
+/* Entrada: criar sala, entrar, jogar sozinho */
+#lobby { position: fixed; inset: 0; z-index: 75; overflow: auto; background: radial-gradient(120% 80% at 50% 0%, #2a1b11 0%, #140d08 55%, #0b0705 100%); padding: calc(env(safe-area-inset-top) + 28px) 20px calc(env(safe-area-inset-bottom) + 24px); }
+#lobby[hidden] { display: none; }
+.lb { max-width: 420px; margin: 0 auto; display: grid; gap: 14px; }
+.lb[hidden] { display: none; }
+.lb h1 { margin: 0; font: 600 44px/1 var(--serif); }
+.lb h1 span { display: block; font-size: 26px; color: var(--gold); margin-top: 6px; }
+.lb label { display: grid; gap: 6px; font-size: 13px; color: var(--muted); }
+.lb input { min-height: 50px; border-radius: 14px; border: 1px solid var(--line); background: rgba(244,234,216,.07); color: var(--ink); padding: 0 14px; font: 500 17px var(--sans); }
+.lb input:focus-visible { outline: 2px solid var(--gold-2); outline-offset: 1px; }
+#codigo { text-transform: uppercase; letter-spacing: .3em; font: 600 22px var(--serif); text-align: center; }
+.lb button { min-height: 50px; border-radius: 14px; border: 1px solid var(--line); background: rgba(244,234,216,.07); font-weight: 600; }
+.lb button.main { background: linear-gradient(#e7c785, #b88e45); color: #26180a; border-color: transparent; }
+.lb button:disabled { opacity: .5; }
+.lb .row { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.lb .or { text-align: center; font-size: 13px; color: var(--muted); margin: 4px 0 -4px; }
+#lb-msg, #lb-status { min-height: 1.4em; margin: 0; font-size: 14px; color: #f3c3b4; }
+#lb-status { color: var(--muted); }
+#lb-code { font: 600 64px/1 var(--serif); letter-spacing: .14em; color: var(--gold-2); text-align: center; margin: 4px 0; }
+.lb .eyebrow { margin: 0; text-align: center; font: 600 11px/1 var(--sans); letter-spacing: .16em; text-transform: uppercase; color: var(--gold); }
+#lb-seats { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+#lb-seats li { display: grid; gap: 2px; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--line); background: rgba(244,234,216,.05); }
+#lb-seats li.us { border-color: rgba(210,174,108,.45); }
+#lb-seats small { font-size: 11px; color: var(--gold); letter-spacing: .04em; }
+#lb-seats i { color: var(--muted); font-style: normal; }
+.lb .hint { font-size: 13px; color: var(--muted); margin: 0; }
 </style>
 </head>
 <body>
@@ -214,7 +248,7 @@ body.my-turn #tray { border-color: rgba(210,174,108,.75); box-shadow: 0 0 22px r
     </div>
   </section>
   <div class="bar">
-    <div class="me"><div class="av"><span>V</span></div><div class="txt"><span id="status">Preparando a mesa…</span><i id="timer"></i></div></div>
+    <div class="me"><div class="av"><span id="meInitial">V</span></div><div class="txt"><span id="status">Preparando a mesa…</span><i id="timer"></i></div></div>
     <button id="fourBtn" class="act" hidden aria-pressed="false">4 carroças</button>
     <button id="passBtn" class="act" disabled>Passei</button>
     <button id="galoBtn" class="act">Galo!</button>
@@ -222,7 +256,31 @@ body.my-turn #tray { border-color: rgba(210,174,108,.75); box-shadow: 0 0 22px r
   <div id="tray" aria-label="Sua mão"></div>
 </div>
 <canvas id="fly"></canvas>
+<div id="net" role="status" hidden></div>
+<div id="lobby">
+  <div class="lb" id="lb-start">
+    <h1>Dominó<span>Ladies and Gentlemen</span></h1>
+    <label>Seu nome na mesa<input id="nome" maxlength="16" autocomplete="nickname" placeholder="Ex.: Meireles"></label>
+    <button id="criar" class="main">Criar sala</button>
+    <p class="or">ou entre na sala de um amigo</p>
+    <div class="row"><input id="codigo" maxlength="4" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="CÓDIGO" aria-label="Código da sala"><button id="entrar">Entrar</button></div>
+    <button id="sozinho">Jogar sozinho contra robôs</button>
+    <p id="lb-msg" role="alert"></p>
+    <p class="hint">Quem cria a sala é o juiz da partida: embaralha as 28 pedras e confere cada jogada. Deixe a tela dele aberta até o fim.</p>
+  </div>
+  <div class="lb" id="lb-room" hidden>
+    <p class="eyebrow">Código da sala</p>
+    <div id="lb-code"></div>
+    <button id="convidar">Convidar pelo link</button>
+    <ul id="lb-seats"></ul>
+    <button id="comecar" class="main">Começar partida</button>
+    <p id="lb-wait" class="hint">Aguardando quem criou a sala começar a partida.</p>
+    <p id="lb-status" role="status"></p>
+    <button id="sairSala">Sair</button>
+  </div>
+</div>
 <div id="sheet" hidden><div class="panel" role="dialog" aria-modal="true"><div class="content"></div><div class="actions"></div></div></div>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"></script>
 <script>/*APP*/</script>
 </body>
 </html>

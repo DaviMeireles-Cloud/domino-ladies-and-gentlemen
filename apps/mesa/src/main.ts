@@ -1,41 +1,30 @@
 /**
- * Mesa jogável (offline, contra 3 robôs) usando o motor de regras real (@domino/rules).
- * Mecânica de referência: Dominó Manauara — mesa vista de cima, jogadores no topo,
- * mão em bandeja embaixo, tocar a pedra e depois a ponta (ou arrastar até a ponta).
- * Aqui o próprio aparelho faz o papel do árbitro; no produto final quem decide é o servidor.
+ * Interface da mesa. Mecânica de referência: Dominó Manauara — mesa vista de cima,
+ * jogadores no topo, mão em bandeja embaixo, tocar a pedra e depois a ponta (ou arrastar).
+ *
+ * Multijogador sem servidor próprio (P2P, topologia estrela):
+ * - o anfitrião roda o árbitro (net/arbiter.ts) e guarda o estado completo;
+ * - cada aparelho recebe só a própria visão (NetView) e envia só ações (net/protocol.ts);
+ * - esta tela desenha a visão recebida, sempre com o próprio jogador embaixo.
  */
-import {
-  apply,
-  armEnd,
-  createMatch,
-  hasPlayable,
-  isDouble,
-  legalPlays,
-  pips,
-  secureSeed,
-  teamOf,
-  tileId,
-  tablePoints,
-} from '@domino/rules';
-import type { Arm, Command, GameEvent, MatchState, Seat, Tile } from '@domino/rules';
+import { armEnd, parseTileId, tablePoints, tileId } from '@domino/rules';
+import type { Arm, GameEvent, Tile } from '@domino/rules';
 import { bounds, layoutBoard, openingRect, targetRect, type Layout, type Rect } from './layout';
 import { feltNoise, paintTile, tileImage, woodGrain } from './tile-art';
-
-const ME: Seat = 0;
-const NAMES = ['Você', 'Helena', 'Augusto', 'Vicente'];
-const ROLES = ['Você', 'Adversária', 'Parceiro', 'Adversário'];
-const INITIALS = ['V', 'H', 'A', 'V'];
-const TEAM = ['Nós', 'Eles'];
-const TURN_MS = 12000;
+import { cleanCode, cleanName, type ClientAction, type NetView, type SeatPublic } from './net/protocol';
+import { loadSession, Room } from './net/room';
 
 const $ = <T extends HTMLElement>(s: string): T => document.querySelector(s) as T;
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const params = new URLSearchParams(location.search);
+const fast = params.has('auto');
+const TURN_MS = 12000;
 
 // ---------------------------------------------------------------------------
-// Estado
+// Estado da tela
 // ---------------------------------------------------------------------------
-let state: MatchState = createMatch(secureSeed()).state;
+let view: NetView | null = null;
 let selected: Tile | null = null;
 let targets: { arm: Arm | 'opening'; rect: Rect }[] = [];
 let hiddenKey: string | null = null;
@@ -43,8 +32,25 @@ let lastKey: string | null = null;
 let announce4 = false;
 let soundOn = true;
 let sheetOpen = false;
-const galoDecision = new Map<string, boolean>();
-const fast = new URLSearchParams(location.search).has('auto');
+let fiveShownFor = -1;
+
+/** Assento deste aparelho e conversões assento ↔ posição na tela (0 = embaixo, 1 = esquerda, 2 = frente, 3 = direita). */
+const me = (): number => view?.seat ?? 0;
+const pos = (seat: number): number => (seat - me() + 4) % 4;
+const seatAt = (p: number): number => (p + me()) % 4;
+const nameOf = (seat: number): string => (seat === me() ? 'Você' : view?.names[seat] || 'Jogador');
+const teamName = (t: number): string => (view && t === view.team ? 'Nós' : 'Eles');
+const tone = (t: number): 'gold' | 'plain' => (view && t === view.team ? 'gold' : 'plain');
+
+const room = new Room({
+  onView: (v, events) => { queue(() => applyView(v, events)); },
+  onLobby: (l) => showRoom(l),
+  onError: (e) => { toast(ERR[e] ?? 'Jogada recusada pelo juiz da partida', 'bad'); },
+  onStatus: (t, ok) => netStatus(t, ok),
+  onFatal: (r) => showStart(FATAL[r] ?? 'A conexão com a sala caiu.'),
+}, fast);
+
+function act(a: ClientAction): void { room.act(a); }
 
 // ---------------------------------------------------------------------------
 // Som e vibração
@@ -76,19 +82,19 @@ function clack(strength = 1): void {
 }
 
 // ---------------------------------------------------------------------------
-// Texturas e montagem do topo
+// Texturas e topo da mesa
 // ---------------------------------------------------------------------------
 document.documentElement.style.setProperty('--felt-noise', `url(${feltNoise()})`);
 document.documentElement.style.setProperty('--wood', `url(${woodGrain()})`);
 
 const chipsEl = $('#chips');
-for (const seat of [1, 2, 3] as Seat[]) {
+for (const p of [1, 2, 3]) {
   const el = document.createElement('div');
-  el.className = `chip seat-${seat}`;
-  el.dataset.seat = String(seat);
+  el.className = `chip pos-${p}`;
+  el.dataset.pos = String(p);
   el.innerHTML = `
-    <div class="av"><span>${INITIALS[seat]}</span><i class="ring"></i></div>
-    <div class="who"><small>${ROLES[seat]}</small><b>${NAMES[seat]}</b><span class="backs"></span></div>
+    <div class="av"><span></span><i class="ring"></i></div>
+    <div class="who"><small></small><b></b><span class="backs"></span></div>
     <em class="bubble" hidden></em>`;
   chipsEl.append(el);
 }
@@ -102,7 +108,7 @@ const fly = $<HTMLCanvasElement>('#fly');
 const fctx = fly.getContext('2d')!;
 let DPR = Math.min(devicePixelRatio || 1, 2);
 let cw = 0, ch = 0, HX = 7, HY = 8;
-let view = { s: 24, ox: 0, oy: 0 };
+let viewport = { s: 24, ox: 0, oy: 0 };
 let layout: Layout | null = null;
 
 function sizeCanvases(): void {
@@ -123,25 +129,25 @@ function sizeCanvases(): void {
 function computeView(rects: Rect[]): void {
   const pad = 14;
   const u0 = Math.max(18, Math.min(30, cw / 15));
-  if (!rects.length) { view = { s: u0, ox: cw / 2, oy: ch / 2 }; return; }
+  if (!rects.length) { viewport = { s: u0, ox: cw / 2, oy: ch / 2 }; return; }
   const b = bounds(rects);
   const bw = b.x1 - b.x0, bh = b.y1 - b.y0;
   const s = Math.min(u0 * 1.35, (cw - pad * 2) / bw, (ch - pad * 2) / bh);
-  view = { s, ox: cw / 2 - ((b.x0 + b.x1) / 2) * s, oy: ch / 2 - ((b.y0 + b.y1) / 2) * s };
+  viewport = { s, ox: cw / 2 - ((b.x0 + b.x1) / 2) * s, oy: ch / 2 - ((b.y0 + b.y1) / 2) * s };
 }
 
 function toPx(r: Rect): { x: number; y: number; w: number; h: number } {
-  const gap = view.s * 0.05;
+  const gap = viewport.s * 0.05;
   return {
-    x: view.ox + (r.cx - r.w / 2) * view.s + gap,
-    y: view.oy + (r.cy - r.h / 2) * view.s + gap,
-    w: r.w * view.s - gap * 2,
-    h: r.h * view.s - gap * 2,
+    x: viewport.ox + (r.cx - r.w / 2) * viewport.s + gap,
+    y: viewport.oy + (r.cy - r.h / 2) * viewport.s + gap,
+    w: r.w * viewport.s - gap * 2,
+    h: r.h * viewport.s - gap * 2,
   };
 }
 
 function refreshLayout(): void {
-  const b = state.hand.board;
+  const b = view?.hand.board ?? null;
   layout = b ? layoutBoard(b, HX, HY) : null;
   const all = [...(layout?.rects ?? []), ...targets.map((t) => t.rect)];
   computeView(all.length ? all : [openingRect({ a: 6, b: 6 })]);
@@ -157,10 +163,10 @@ function drawBoard(): void {
     if (r.key === lastKey) {
       bctx.save();
       bctx.shadowColor = 'rgba(226,190,120,.95)';
-      bctx.shadowBlur = view.s * 0.6;
+      bctx.shadowBlur = viewport.s * 0.6;
       bctx.fillStyle = 'rgba(226,190,120,.55)';
       bctx.beginPath();
-      bctx.roundRect(p.x - 2, p.y - 2, p.w + 4, p.h + 4, view.s * 0.2);
+      bctx.roundRect(p.x - 2, p.y - 2, p.w + 4, p.h + 4, viewport.s * 0.2);
       bctx.fill();
       bctx.restore();
     }
@@ -175,28 +181,28 @@ function drawBoard(): void {
     bctx.setLineDash([5, 4]);
     bctx.lineWidth = 1.6;
     bctx.beginPath();
-    bctx.roundRect(p.x, p.y, p.w, p.h, view.s * 0.16);
+    bctx.roundRect(p.x, p.y, p.w, p.h, viewport.s * 0.16);
     bctx.fill();
     bctx.stroke();
     bctx.fillStyle = '#f3dca6';
-    bctx.font = `600 ${Math.max(10, Math.min(13, view.s * 0.42))}px Inter, system-ui, sans-serif`;
+    bctx.font = `600 ${Math.max(10, Math.min(13, viewport.s * 0.42))}px Inter, system-ui, sans-serif`;
     bctx.textAlign = 'center';
     bctx.textBaseline = 'middle';
     bctx.fillText('ponta', p.x + p.w / 2, p.y + p.h / 2);
     bctx.restore();
   }
-  if (!state.hand.board && !targets.length) {
+  if (view && !view.hand.board && !targets.length && view.hand.phase === 'playing') {
     bctx.fillStyle = 'rgba(244,234,216,.55)';
     bctx.font = '500 14px Inter, system-ui, sans-serif';
     bctx.textAlign = 'center';
-    const req = state.hand.requirement;
-    const who = state.hand.turn === ME ? 'Você sai' : `${NAMES[state.hand.turn]} sai`;
+    const req = view.hand.requirement;
+    const who = view.hand.turn === me() ? 'Você sai' : `${nameOf(view.hand.turn)} sai`;
     bctx.fillText(req === 'double-six' ? `${who} com a carroça de sena` : req === 'any-double' ? `${who} com uma carroça` : `${who} com qualquer pedra`, cw / 2, ch / 2);
   }
 }
 
 // ---------------------------------------------------------------------------
-// Interface (placar, jogadores, mão, botões)
+// Placar, jogadores, mão, botões
 // ---------------------------------------------------------------------------
 const tray = $('#tray');
 const statusEl = $('#status');
@@ -205,6 +211,10 @@ const galoBtn = $<HTMLButtonElement>('#galoBtn');
 const fourBtn = $<HTMLButtonElement>('#fourBtn');
 const countBox = $('#countBox');
 
+function isMyTurn(): boolean {
+  return !!view && view.status === 'playing' && view.hand.phase === 'playing' && view.hand.turn === me() && !sheetOpen;
+}
+
 function tileSize(): { w: number; h: number } {
   const avail = tray.clientWidth - 16;
   const w = Math.min(54, Math.floor((avail - 6 * 7) / 7));
@@ -212,7 +222,7 @@ function tileSize(): { w: number; h: number } {
 }
 
 function renderTray(): void {
-  const hand = state.hand.hands[ME] ?? [];
+  const hand = (view?.myTiles ?? []).map(parseTileId).filter((t): t is Tile => !!t);
   const { w, h } = tileSize();
   tray.replaceChildren();
   for (const t of hand) {
@@ -235,53 +245,68 @@ function renderTray(): void {
 }
 
 function renderChips(): void {
-  const h = state.hand;
+  if (!view) return;
   for (const el of chipsEl.querySelectorAll<HTMLElement>('.chip')) {
-    const seat = Number(el.dataset.seat) as Seat;
-    const n = h.hands[seat]?.length ?? 0;
+    const p = Number(el.dataset.pos);
+    const seat = seatAt(p);
+    const n = view.hand.tilesLeft[seat] ?? 0;
+    const name = view.names[seat] || 'Jogador';
+    const robot = view.kinds[seat] === 'robo';
+    const off = !view.online[seat] && !robot;
+    el.querySelector('.av span')!.textContent = name.charAt(0).toUpperCase();
+    el.querySelector('.who b')!.textContent = name;
+    el.querySelector('.who small')!.textContent = off ? 'fora do ar' : robot ? (p === 2 ? 'Parceiro robô' : 'Robô') : p === 2 ? 'Parceiro' : 'Adversário';
     el.querySelector('.backs')!.innerHTML = `${'<i></i>'.repeat(n)}<span>${n}</span>`;
-    el.classList.toggle('turn', h.phase === 'playing' && h.turn === seat && state.status === 'playing');
+    el.classList.toggle('off', off);
+    el.classList.toggle('turn', view.hand.phase === 'playing' && view.hand.turn === seat && view.status === 'playing');
   }
 }
 
-function restartRing(el: Element | null): void {
+function restartClock(): void {
+  for (const r of document.querySelectorAll<HTMLElement>('.ring.run, #timer.run')) r.classList.remove('run');
+  if (!view || view.status !== 'playing' || view.hand.phase !== 'playing') return;
+  const turn = view.hand.turn;
+  const el = turn === me() ? $('#timer') : chipsEl.querySelector<HTMLElement>(`.pos-${pos(turn)} .ring`);
   if (!el) return;
-  el.classList.remove('run');
-  void (el as HTMLElement).offsetWidth;
+  const left = view.turnMsLeft ?? TURN_MS;
+  el.style.animationDuration = `${TURN_MS}ms`;
+  el.style.animationDelay = `${-(TURN_MS - Math.min(TURN_MS, left))}ms`;
+  void el.offsetWidth;
   el.classList.add('run');
 }
 
 function renderBar(): void {
-  const h = state.hand;
-  const mine = h.phase === 'playing' && h.turn === ME && state.status === 'playing';
-  $('#s0').textContent = String(state.scores[0]);
-  $('#s1').textContent = String(state.scores[1]);
-  $('#handLabel').textContent = `Mão ${h.number} · até ${state.config.targetScore}`;
+  if (!view) return;
+  const h = view.hand;
+  const mine = isMyTurn();
+  $('#s0').textContent = String(view.scores[view.team]);
+  $('#s1').textContent = String(view.scores[1 - view.team]);
+  $('#handLabel').textContent = `${view.code ? `Sala ${view.code} · ` : ''}Mão ${h.number} · até ${view.targetScore}`;
   document.body.classList.toggle('my-turn', mine);
-  statusEl.textContent = state.status === 'finished'
+  $('#meInitial').textContent = (view.names[me()] || 'V').charAt(0).toUpperCase();
+  statusEl.textContent = view.status === 'finished'
     ? 'Partida encerrada'
     : h.phase === 'ended'
       ? 'Fim da mão'
       : mine
         ? (selected ? 'Toque na ponta onde quer jogar' : 'Sua vez de jogar!')
-        : `Vez de ${NAMES[h.turn]}`;
+        : `Vez de ${nameOf(h.turn)}`;
   passBtn.disabled = !mine || !h.board;
-  galoBtn.disabled = h.phase !== 'playing' || state.status !== 'playing';
-  const can4 = h.phase === 'playing' && h.doublesDealt[ME] === 4 && !h.firstActionDone[ME] && !h.fourDoubles;
-  fourBtn.hidden = !can4;
+  galoBtn.disabled = h.phase !== 'playing' || view.status !== 'playing';
+  fourBtn.hidden = !view.canAnnounceFourDoubles;
+  if (!view.canAnnounceFourDoubles) announce4 = false;
   fourBtn.setAttribute('aria-pressed', String(announce4));
-  if (!can4) announce4 = false;
 
-  const pc = h.pendingCount;
-  if (pc && pc.seat === ME) {
+  const opts = view.countOptions;
+  if (opts) {
     const btns = countBox.querySelector('.opts')!;
-    if (countBox.dataset.v !== String(state.version)) {
-      countBox.dataset.v = String(state.version);
-      btns.replaceChildren(...pc.options.map((v, i) => {
+    if (countBox.dataset.v !== `${h.number}-${view.version}`) {
+      countBox.dataset.v = `${h.number}-${view.version}`;
+      btns.replaceChildren(...opts.map((v, i) => {
         const b = document.createElement('button');
         b.textContent = v === 0 ? 'Sem pontos' : String(v);
         if (v === 0) b.className = 'zero';
-        b.addEventListener('click', () => send({ type: 'CHOOSE_COUNT', seat: ME, optionIndex: i }));
+        b.addEventListener('click', () => { countBox.hidden = true; act({ tipo: 'CONTAR', opcao: i }); });
         return b;
       }));
     }
@@ -296,17 +321,18 @@ function renderAll(): void {
   renderBar();
   renderTray();
   drawBoard();
+  restartClock();
 }
 
 // ---------------------------------------------------------------------------
 // Avisos
 // ---------------------------------------------------------------------------
-function toast(text: string, tone: 'gold' | 'plain' | 'bad' = 'plain'): void {
+function toast(text: string, kind: 'gold' | 'plain' | 'bad' = 'plain'): void {
   const box = $('#toasts');
-  const lastToast = box.lastElementChild as HTMLElement | null;
-  if (lastToast && lastToast.textContent === text && !lastToast.classList.contains('out')) return;
+  const last = box.lastElementChild as HTMLElement | null;
+  if (last && last.textContent === text && !last.classList.contains('out')) return;
   const el = document.createElement('div');
-  el.className = `toast ${tone}`;
+  el.className = `toast ${kind}`;
   el.textContent = text;
   box.append(el);
   while (box.children.length > 3) box.firstElementChild!.remove();
@@ -314,9 +340,9 @@ function toast(text: string, tone: 'gold' | 'plain' | 'bad' = 'plain'): void {
   setTimeout(() => el.remove(), fast ? 600 : 3100);
 }
 
-function bubble(seat: Seat, text: string): void {
-  if (seat === ME) { toast(text); return; }
-  const el = chipsEl.querySelector<HTMLElement>(`.seat-${seat} .bubble`)!;
+function bubble(seat: number, text: string): void {
+  if (seat === me()) { toast(text); return; }
+  const el = chipsEl.querySelector<HTMLElement>(`.pos-${pos(seat)} .bubble`)!;
   el.textContent = text;
   el.hidden = false;
   el.classList.remove('pop');
@@ -327,16 +353,28 @@ function bubble(seat: Seat, text: string): void {
 }
 
 function bump(team: number): void {
-  const el = $(`#s${team}`);
+  const el = $(view && team === view.team ? '#s0' : '#s1');
   el.classList.remove('bump');
   void el.offsetWidth;
   el.classList.add('bump');
 }
 
+let netTimer = 0;
+function netStatus(text: string, ok: boolean): void {
+  const el = $('#net');
+  el.textContent = text;
+  el.classList.toggle('ok', ok);
+  el.hidden = false;
+  const lb = $('#lb-status');
+  if (lb) lb.textContent = text;
+  clearTimeout(netTimer);
+  if (ok) netTimer = window.setTimeout(() => { el.hidden = true; }, 1500);
+}
+
 // ---------------------------------------------------------------------------
 // Animação da pedra indo para a mesa
 // ---------------------------------------------------------------------------
-async function flyTile(seat: Seat, rect: Rect, from: DOMRect | null): Promise<void> {
+async function flyTile(seat: number, rect: Rect, from: DOMRect | null): Promise<void> {
   const dest = toPx(rect);
   const br = board.getBoundingClientRect();
   const dx = br.left + dest.x, dy = br.top + dest.y;
@@ -346,7 +384,7 @@ async function flyTile(seat: Seat, rect: Rect, from: DOMRect | null): Promise<vo
     sw = from.width; sh = from.height; sx = from.left; sy = from.top;
     rot0 = horiz ? -Math.PI / 2 : 0;
   } else {
-    const chip = chipsEl.querySelector(`.seat-${seat} .av`)!.getBoundingClientRect();
+    const chip = chipsEl.querySelector(`.pos-${pos(seat)} .av`)?.getBoundingClientRect() ?? br;
     sw = dest.w * 0.6; sh = dest.h * 0.6;
     sx = chip.left + chip.width / 2 - sw / 2; sy = chip.top + chip.height / 2 - sh / 2;
     rot0 = -0.5;
@@ -376,27 +414,52 @@ async function flyTile(seat: Seat, rect: Rect, from: DOMRect | null): Promise<vo
 }
 
 // ---------------------------------------------------------------------------
-// Eventos do motor → tela
+// Estado recebido do árbitro → animações → tela
 // ---------------------------------------------------------------------------
-let pendingFrom: DOMRect | null = null;
+let chain: Promise<void> = Promise.resolve();
+function queue(fn: () => Promise<void>): void {
+  chain = chain.then(fn).catch((e) => { console.error(e); });
+}
 
-async function playEvents(events: GameEvent[], prev: MatchState): Promise<void> {
+let pendingFrom: DOMRect | null = null;
+let firstView = true;
+
+async function applyView(next: NetView, events: GameEvent[]): Promise<void> {
+  const prevBoard = view?.hand.board ?? null;
+  view = next;
+  if (firstView) {
+    firstView = false;
+    hideLobby();
+    sizeCanvases();
+    renderAll();
+    if (next.hand.number === 1 && !next.hand.board) toast(next.hand.starter === me() ? 'Você tem a carroça de sena: é sua saída' : `${nameOf(next.hand.starter)} sai com a carroça de sena`);
+  }
+  await playEvents(events, prevBoard);
+  if (!sheetOpen) renderAll();
+  else { renderChips(); renderBar(); }
+  if (view.canChooseFiveDoubles && fiveShownFor !== view.hand.number && !sheetOpen) { fiveShownFor = view.hand.number; showFive(); }
+  if (view.status === 'finished' && !sheetOpen && !events.some((e) => e.type === 'MATCH_FINISHED')) showFinal();
+  autoAct();
+}
+
+async function playEvents(events: GameEvent[], prevBoard: NetView['hand']['board']): Promise<void> {
   for (const ev of events) {
     switch (ev.type) {
       case 'HAND_DEALT':
+        if (sheetOpen) closeSheet();
         selected = null; targets = []; lastKey = null; announce4 = false;
         renderAll();
-        if (ev.hand > 1) toast(`Mão ${ev.hand}: ${ev.starter === ME ? 'você sai' : `${NAMES[ev.starter]} sai`}`);
+        if (ev.hand > 1) toast(`Mão ${ev.hand}: ${ev.starter === me() ? 'você sai' : `${nameOf(ev.starter)} sai`}`);
         break;
       case 'TILE_PLAYED': {
         selected = null; targets = [];
-        const b = state.hand.board ?? prev.hand.board;
+        const b = view?.hand.board ?? prevBoard;
         if (!b) break;
         const lay = layoutBoard(b, HX, HY);
         const key = ev.arm === 'opening' ? 'opening' : `${ev.arm}-${b.arms[ev.arm].length - 1}`;
         const rect = lay.rects.find((r) => r.key === key);
         let from: DOMRect | null = null;
-        if (ev.seat === ME) {
+        if (ev.seat === me()) {
           const btn = tray.querySelector<HTMLElement>(`[data-id="${ev.tile}"]`);
           from = pendingFrom ?? btn?.getBoundingClientRect() ?? null;
           if (btn) btn.style.visibility = 'hidden';
@@ -410,20 +473,20 @@ async function playEvents(events: GameEvent[], prev: MatchState): Promise<void> 
         hiddenKey = null;
         drawBoard();
         clack(1);
-        if (ev.auto && ev.seat === ME) toast('Tempo esgotado: a pedra foi jogada sozinha', 'bad');
+        if (ev.auto && ev.seat === me()) toast('Tempo esgotado: a pedra foi jogada sozinha', 'bad');
         break;
       }
       case 'PASSED':
-        bubble(ev.seat, ev.seat === ME ? (ev.auto ? 'Tempo esgotado: você passou' : 'Você passou') : 'Passou');
+        bubble(ev.seat, ev.seat === me() ? (ev.auto ? 'Tempo esgotado: você passou' : 'Você passou') : 'Passou');
         break;
       case 'PASS_POINTS':
-        toast(`Passe: +${ev.points} para ${TEAM[ev.to]}`, ev.to === 0 ? 'gold' : 'plain');
+        toast(`Passe: +${ev.points} para ${teamName(ev.to)}`, tone(ev.to));
         break;
       case 'ILLEGAL_PASS':
-        toast(`${ev.seat === ME ? 'Você passou' : `${NAMES[ev.seat]} passou`} com pedra na mão: partida perdida`, 'bad');
+        toast(`${ev.seat === me() ? 'Você passou' : `${nameOf(ev.seat)} passou`} com pedra na mão: partida perdida`, 'bad');
         break;
       case 'COUNT_CHOSEN':
-        if (ev.seat === ME) {
+        if (ev.seat === me()) {
           if (ev.correct) toast(ev.truePoints ? `Contou certo: +${ev.truePoints}` : 'Certo: sem pontos', 'gold');
           else toast(`Errou: era ${ev.truePoints || 'sem pontos'}. ${ev.chosen ? `+${ev.chosen} para Eles` : ''}`.trim(), 'bad');
         } else if (ev.truePoints || !ev.correct) {
@@ -431,34 +494,33 @@ async function playEvents(events: GameEvent[], prev: MatchState): Promise<void> 
         }
         break;
       case 'COUNT_EXPIRED':
-        if (ev.seat === ME && ev.lostPoints) toast(`Não marcou a tempo: perdeu ${ev.lostPoints}`, 'bad');
+        if (ev.seat === me() && ev.lostPoints) toast(`Não marcou a tempo: perdeu ${ev.lostPoints}`, 'bad');
         break;
       case 'GALO_CALLED':
         bubble(ev.seat, 'Galo!');
         break;
       case 'GALO_RESOLVED':
-        if (ev.happened && ev.called) toast(`Galo de ${ev.seat === ME ? 'você' : NAMES[ev.seat]}: +${ev.points} para ${TEAM[ev.to]}`, ev.to === 0 ? 'gold' : 'plain');
-        else if (ev.happened) toast(`Deu galo e ninguém cantou: +${ev.points} para ${TEAM[ev.to]}`, ev.to === 0 ? 'gold' : 'bad');
-        else toast(`Galo cantado sem acontecer: +${ev.points} para ${TEAM[ev.to]}`, ev.to === 0 ? 'gold' : 'bad');
+        if (ev.happened && ev.called) toast(`Galo de ${ev.seat === me() ? 'você' : nameOf(ev.seat)}: +${ev.points} para ${teamName(ev.to)}`, tone(ev.to));
+        else if (ev.happened) toast(`Deu galo e ninguém cantou: +${ev.points} para ${teamName(ev.to)}`, view && ev.to === view.team ? 'gold' : 'bad');
+        else toast(`Galo cantado sem acontecer: +${ev.points} para ${teamName(ev.to)}`, view && ev.to === view.team ? 'gold' : 'bad');
         break;
       case 'GALO_FALSE_CALL':
-        toast(`Galo sem galo: +${ev.points} para ${TEAM[ev.to]}`, ev.to === 0 ? 'gold' : 'bad');
+        toast(`Galo sem galo: +${ev.points} para ${teamName(ev.to)}`, view && ev.to === view.team ? 'gold' : 'bad');
         break;
       case 'FOUR_DOUBLES_ANNOUNCED':
         bubble(ev.seat, '4 carroças!');
         break;
       case 'FOUR_DOUBLES_COMPLETED':
-        toast(`4 carroças deitadas: +${ev.points} para ${TEAM[ev.to]}`, ev.to === 0 ? 'gold' : 'plain');
+        toast(`4 carroças deitadas: +${ev.points} para ${teamName(ev.to)}`, tone(ev.to));
         break;
       case 'FIVE_DOUBLES_CHOICE':
-        toast(ev.choice === 'points' ? `${ev.seat === ME ? 'Você' : NAMES[ev.seat]} ficou com os 50 das carroças` : 'Carroças demais: pedras embaralhadas de novo');
+        toast(ev.choice === 'points' ? `${ev.seat === me() ? 'Você' : nameOf(ev.seat)} ficou com os 50 das carroças` : 'Carroças demais: pedras embaralhadas de novo');
         break;
       case 'OPENING_WITHOUT_DOUBLE':
-        toast(`${ev.seat === ME ? 'Você não tem' : `${NAMES[ev.seat]} não tem`} carroça: +${ev.points} para ${TEAM[ev.to]}`);
+        toast(`${ev.seat === me() ? 'Você não tem' : `${nameOf(ev.seat)} não tem`} carroça: +${ev.points} para ${teamName(ev.to)}`);
         break;
       case 'POINTS':
         bump(ev.to);
-        $(`#s${ev.to}`).textContent = String(state.scores[ev.to]);
         break;
       case 'DOMINO':
       case 'BLOCKED':
@@ -475,145 +537,35 @@ async function playEvents(events: GameEvent[], prev: MatchState): Promise<void> 
   }
 }
 
-// ---------------------------------------------------------------------------
-// Comandos (fila única, para não misturar jogadas)
-// ---------------------------------------------------------------------------
-let chain: Promise<void> = Promise.resolve();
-function send(cmd: Command): void {
-  chain = chain.then(() => run(cmd)).catch((e) => { console.error(e); });
-}
-
 const ERR: Record<string, string> = {
   'tile-does-not-fit': 'Essa pedra não encaixa nas pontas',
   'opening-requirement': 'A saída precisa ser com a carroça pedida',
   'galo-already-called': 'Você já cantou o galo',
   'no-count-pending': 'A contagem já passou',
+  'not-your-turn': 'Ainda não é a sua vez',
+  'sem-dorme': 'Nas regras de Manaus não tem dorme: as 28 pedras já estão nas mãos',
+  'partida-nao-comecou': 'A partida ainda não começou',
 };
 
-async function run(cmd: Command): Promise<void> {
-  const res = apply(state, cmd);
-  if (!res.ok) {
-    if ('seat' in cmd && cmd.seat === ME && cmd.type !== 'TIMEOUT' && ERR[res.error]) toast(ERR[res.error]!, 'bad');
-    return;
-  }
-  clearTimers();
-  const prev = state;
-  state = res.state;
-  await playEvents(res.events, prev);
-  if (!sheetOpen) renderAll();
-  schedule();
-}
-
-// ---------------------------------------------------------------------------
-// Robôs e relógio da vez
-// ---------------------------------------------------------------------------
-let timers: number[] = [];
-function later(ms: number, fn: () => void): void { timers.push(window.setTimeout(fn, fast ? Math.min(ms, 15) : ms)); }
-function clearTimers(): void { timers.forEach(clearTimeout); timers = []; }
-
-function botPlay(seat: Seat): void {
-  const h = state.hand;
-  if (h.doublesDealt[seat] >= 5 && !h.firstActionDone[seat] && !h.fiveChoiceDone[seat]) {
-    send({ type: 'CHOOSE_FIVE_DOUBLES', seat, choice: 'points' });
-    return;
-  }
-  const plays = legalPlays(state, seat);
-  if (!plays.length) { send({ type: 'PASS', seat }); return; }
-  let best = plays[0]!, bestScore = -Infinity;
-  for (const p of plays) {
-    const cmd: Command = { type: 'PLAY', seat, tile: tileId(p.tile), arm: p.arm === 'opening' ? undefined : p.arm };
-    const r = apply(state, cmd);
-    if (!r.ok) continue;
-    const pts = r.state.hand.board ? tablePoints(r.state.hand.board) : 0;
-    const score = pts * 10 + pips(p.tile) + (isDouble(p.tile) ? 4 : 0) + Math.random();
-    if (score > bestScore) { bestScore = score; best = p; }
-  }
-  const four = h.doublesDealt[seat] === 4 && !h.firstActionDone[seat] && !h.fourDoubles;
-  send({ type: 'PLAY', seat, tile: tileId(best.tile), arm: best.arm === 'opening' ? undefined : best.arm, announceFourDoubles: four });
-}
-
-/** O robô "desconfia" do galo quando ninguém mais tem jogo (decide uma vez por jogada). */
-function botWantsGalo(seat: Seat): boolean {
-  const onBoard = state.hand.hands.reduce((n, h) => n + h.length, 0);
-  const k = `${state.hand.number}-${onBoard}-${seat}`;
-  if (!galoDecision.has(k)) {
-    const others = ([0, 1, 2, 3] as Seat[]).filter((s) => s !== seat);
-    const galo = others.every((s) => !hasPlayable(state, s));
-    galoDecision.set(k, galo && Math.random() < 0.85);
-  }
-  return galoDecision.get(k)!;
-}
-
-function startClock(seat: Seat): void {
-  for (const r of document.querySelectorAll('.ring.run, #timer.run')) r.classList.remove('run');
-  restartRing(seat === ME ? $('#timer') : chipsEl.querySelector(`.seat-${seat} .ring`));
-}
-
-function schedule(): void {
-  clearTimers();
-  const h = state.hand;
-  if (state.status !== 'playing' || h.phase !== 'playing' || sheetOpen) {
-    for (const r of document.querySelectorAll('.ring.run, #timer.run')) r.classList.remove('run');
-    return;
-  }
-  const pc = h.pendingCount;
-  if (fast && pc && pc.seat === ME) {
-    later(5, () => send({ type: 'CHOOSE_COUNT', seat: ME, optionIndex: pc.options.indexOf(pc.truePoints) }));
-  }
-  if (pc && pc.seat !== ME) {
-    later(320, () => {
-      const p = state.hand.pendingCount;
-      if (!p || p.seat !== pc.seat) return;
-      const correct = p.options.indexOf(p.truePoints);
-      const pick = Math.random() < 0.08 ? (correct + 1) % 4 : correct;
-      send({ type: 'CHOOSE_COUNT', seat: pc.seat, optionIndex: pick });
-    });
-  }
-  const g = h.galo;
-  if (g && g.seat !== ME && g.windowOpen && !g.called && botWantsGalo(g.seat)) {
-    later(450, () => send({ type: 'CALL_GALO', seat: g.seat }));
-  }
-  const turn = h.turn;
-  startClock(turn);
-  if (turn !== ME) {
-    let delay = 850 + Math.random() * 650;
-    if (pc && pc.seat === ME) delay = 5000; // dá tempo de você contar
-    later(delay, () => botPlay(turn));
-  } else if (fast) {
-    later(10, () => autoMe());
-  } else {
-    if (h.doublesDealt[ME] >= 5 && !h.firstActionDone[ME] && !h.fiveChoiceDone[ME]) { showFive(); return; }
-    later(TURN_MS, () => send({ type: 'TIMEOUT', seat: ME }));
-  }
-}
-
-/** Só no modo de teste automático (?auto): joga por você para validar partidas inteiras. */
-function autoMe(): void {
-  const h = state.hand;
-  if (h.pendingCount?.seat === ME) {
-    send({ type: 'CHOOSE_COUNT', seat: ME, optionIndex: h.pendingCount.options.indexOf(h.pendingCount.truePoints) });
-  }
-  if (h.doublesDealt[ME] >= 5 && !h.firstActionDone[ME] && !h.fiveChoiceDone[ME]) { send({ type: 'CHOOSE_FIVE_DOUBLES', seat: ME, choice: 'points' }); return; }
-  const plays = legalPlays(state, ME);
-  if (!plays.length) { send({ type: 'PASS', seat: ME }); return; }
-  const p = plays[0]!;
-  send({ type: 'PLAY', seat: ME, tile: tileId(p.tile), arm: p.arm === 'opening' ? undefined : p.arm });
-}
+const FATAL: Record<string, string> = {
+  'sala-nao-encontrada': 'Não achei essa sala. Confira o código com quem criou.',
+  'sala-cheia': 'Essa sala já está cheia.',
+  'partida-em-andamento': 'Essa partida já começou sem você.',
+  'anfitriao-sumiu': 'O anfitrião saiu ou ficou sem internet.',
+  versao: 'Essa sala usa outra versão do jogo. Atualize a página.',
+  'sem-peerjs': 'Não deu para conectar entre celulares por aqui. Abra pelo endereço do site ou jogue sozinho contra robôs.',
+};
 
 // ---------------------------------------------------------------------------
 // Toque e arraste
 // ---------------------------------------------------------------------------
-function myTurn(): boolean {
-  return state.status === 'playing' && state.hand.phase === 'playing' && state.hand.turn === ME && !sheetOpen;
-}
-
 function computeTargets(t: Tile): void {
-  const plays = legalPlays(state, ME).filter((p) => p.tile.a === t.a && p.tile.b === t.b);
-  const b = state.hand.board;
+  const id = tileId(t);
+  const b = view?.hand.board ?? null;
+  const plays = (view?.legal ?? []).filter((p) => p.tile === id);
   targets = plays.map((p) => {
     if (p.arm === 'opening' || !b) return { arm: 'opening' as const, rect: openingRect(t) };
-    const lay = layoutBoard(b, HX, HY);
-    return { arm: p.arm, rect: targetRect(lay, p.arm, armEnd(b, p.arm), t) };
+    return { arm: p.arm, rect: targetRect(layoutBoard(b, HX, HY), p.arm, armEnd(b, p.arm), t) };
   });
 }
 
@@ -622,11 +574,11 @@ function selectTile(t: Tile | null): boolean {
   computeTargets(t);
   if (!targets.length) {
     selected = null;
-    const btn = tray.querySelector(`[data-id="${tileId(t)}"]`);
+    const btn = tray.querySelector<HTMLElement>(`[data-id="${tileId(t)}"]`);
     btn?.classList.remove('shake');
-    void (btn as HTMLElement | null)?.offsetWidth;
+    void btn?.offsetWidth;
     btn?.classList.add('shake');
-    toast(state.hand.board ? 'Essa pedra não encaixa nas pontas' : 'A saída precisa ser com a carroça pedida', 'bad');
+    toast(view?.hand.board ? 'Essa pedra não encaixa nas pontas' : 'A saída precisa ser com a carroça pedida', 'bad');
     markSel();
     drawBoard();
     renderBar();
@@ -647,8 +599,7 @@ function markSel(): void {
 function playSelected(arm: Arm | 'opening', from: DOMRect | null): void {
   if (!selected) return;
   pendingFrom = from;
-  const cmd: Command = { type: 'PLAY', seat: ME, tile: tileId(selected), arm: arm === 'opening' ? undefined : arm, announceFourDoubles: announce4 };
-  send(cmd);
+  act({ tipo: 'JOGAR_PECA', peca: tileId(selected), ponta: arm, anunciar4: announce4 });
 }
 
 function targetAt(clientX: number, clientY: number): (typeof targets)[number] | null {
@@ -667,7 +618,7 @@ function targetAt(clientX: number, clientY: number): (typeof targets)[number] | 
 }
 
 board.addEventListener('click', (e) => {
-  if (!myTurn() || !selected) return;
+  if (!isMyTurn() || !selected) return;
   const t = targetAt(e.clientX, e.clientY);
   if (t) {
     const btn = tray.querySelector<HTMLElement>(`[data-id="${tileId(selected)}"]`);
@@ -681,7 +632,7 @@ function attachTileInput(btn: HTMLButtonElement, t: Tile): void {
   let dragging = false;
 
   btn.addEventListener('pointerdown', (e) => {
-    if (!myTurn()) return;
+    if (!isMyTurn()) return;
     start = { x: e.clientX, y: e.clientY, id: e.pointerId };
     dragging = false;
   });
@@ -704,8 +655,7 @@ function attachTileInput(btn: HTMLButtonElement, t: Tile): void {
     }
     if (dragging && ghost) {
       ghost.style.transform = `translate(${e.clientX - ghost.offsetWidth / 2}px, ${e.clientY - ghost.offsetHeight * 0.8}px) rotate(-4deg)`;
-      const over = targetAt(e.clientX, e.clientY - ghost.offsetHeight * 0.3);
-      ghost.classList.toggle('hot', !!over);
+      ghost.classList.toggle('hot', !!targetAt(e.clientX, e.clientY - ghost.offsetHeight * 0.3));
     }
   });
   const end = (e: PointerEvent): void => {
@@ -735,8 +685,8 @@ function attachTileInput(btn: HTMLButtonElement, t: Tile): void {
   btn.addEventListener('pointercancel', end);
 }
 
-passBtn.addEventListener('click', () => { if (myTurn()) send({ type: 'PASS', seat: ME }); });
-galoBtn.addEventListener('click', () => send({ type: 'CALL_GALO', seat: ME }));
+passBtn.addEventListener('click', () => { if (isMyTurn()) act({ tipo: 'PASSAR' }); });
+galoBtn.addEventListener('click', () => act({ tipo: 'GALO' }));
 fourBtn.addEventListener('click', () => { announce4 = !announce4; renderBar(); });
 
 // ---------------------------------------------------------------------------
@@ -758,82 +708,223 @@ function openSheet(html: string, actions: [string, () => void, boolean?][]): voi
   (row.querySelector('button.main') as HTMLElement | null)?.focus();
   if (fast) setTimeout(() => (row.querySelector('button.main') as HTMLElement | null)?.click(), 20);
 }
-function closeSheet(): void { sheet.hidden = true; sheetOpen = false; }
+function closeSheet(): void {
+  if (!sheetOpen) return;
+  sheet.hidden = true;
+  sheetOpen = false;
+  renderAll();
+}
 
-function handTiles(seat: Seat): string {
-  return (state.hand.hands[seat] ?? []).map((t) => `${t.a}|${t.b}`).join('  ') || '—';
+const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+function handTiles(seat: number): string {
+  return (view?.revealed?.[seat] ?? []).map((t) => t.replace('-', '|')).join('  ') || '—';
 }
 
 function showHandSummary(ev: GameEvent): void {
-  const hp = state.hand.handPoints;
+  if (!view) return;
+  const hp = view.handPoints;
+  const t = view.team;
   let title = '', detail = '';
   if (ev.type === 'DOMINO') {
-    title = `${ev.seat === ME ? 'Você bateu' : `${NAMES[ev.seat]} bateu`}${ev.withDouble ? ' de carroça' : ''}!`;
+    title = `${ev.seat === me() ? 'Você bateu' : `${esc(nameOf(ev.seat))} bateu`}${ev.withDouble ? ' de carroça' : ''}!`;
     detail = `Garagem: <b>${ev.garage}</b>${ev.withDouble ? ` · batida de carroça: <b>+${ev.doubleBonus}</b>` : ''}`;
   } else if (ev.type === 'BLOCKED') {
     title = 'Jogo fechado';
-    detail = `Nós: ${ev.sums[0]} pontos na mão · Eles: ${ev.sums[1]}. ${ev.winner === null ? 'Empate, ninguém marca.' : `${TEAM[ev.winner]} levam <b>${ev.points}</b>.`}`;
+    detail = `Nós: ${ev.sums[t]} pontos na mão · Eles: ${ev.sums[1 - t]}. ${ev.winner === null ? 'Empate, ninguém marca.' : `${teamName(ev.winner)} levam <b>${ev.points}</b>.`}`;
   }
+  const others = [1, 2, 3].map((p) => seatAt(p)).map((s) => `${esc(nameOf(s))}: ${handTiles(s)}`).join('<br>');
   const html = `
-    <p class="eyebrow">Fim da mão ${state.hand.number}</p>
+    <p class="eyebrow">Fim da mão ${view.hand.number}</p>
     <h2>${title}</h2>
     <p>${detail}</p>
-    <div class="handpts"><div><small>Nós nesta mão</small><b>+${hp[0]}</b></div><div><small>Eles nesta mão</small><b>+${hp[1]}</b></div></div>
-    <div class="left"><small>Pedras que sobraram</small>
-      <p>Helena: ${handTiles(1)}<br>Augusto: ${handTiles(2)}<br>Vicente: ${handTiles(3)}<br>Você: ${handTiles(0)}</p></div>
-    <p class="total">Placar: Nós <b>${state.scores[0]}</b> × <b>${state.scores[1]}</b> Eles</p>`;
-  openSheet(html, [['Próxima mão', () => send({ type: 'START_NEXT_HAND' }), true]]);
+    <div class="handpts"><div><small>Nós nesta mão</small><b>+${hp[t]}</b></div><div><small>Eles nesta mão</small><b>+${hp[1 - t]}</b></div></div>
+    <div class="left"><small>Pedras que sobraram</small><p>${others}<br>Você: ${handTiles(me())}</p></div>
+    <p class="total">Placar: Nós <b>${view.scores[t]}</b> × <b>${view.scores[1 - t]}</b> Eles</p>
+    ${view.status === 'playing' && !view.isHost ? '<p class="note">A próxima mão começa em instantes.</p>' : ''}`;
+  if (view.status !== 'playing') return; // o fim da partida mostra a própria folha
+  openSheet(html, view.isHost
+    ? [['Próxima mão', () => act({ tipo: 'PROXIMA_MAO' }), true]]
+    : [['Ver a mesa', () => undefined, true]]);
 }
 
 function showFinal(): void {
-  const won = state.winner === 0;
+  if (!view) return;
+  const t = view.team;
+  const won = view.winner === t;
   const html = `
     <p class="eyebrow">Partida encerrada</p>
     <h2>${won ? 'Vocês venceram!' : 'Eles venceram'}</h2>
-    <p>${state.finishReason === 'passou com pedra na mão' ? 'Alguém passou com pedra na mão, o que encerra a partida.' : `Chegaram aos ${state.config.targetScore} pontos.`}</p>
-    <p class="total">Nós <b>${state.scores[0]}</b> × <b>${state.scores[1]}</b> Eles</p>`;
-  openSheet(html, [['Jogar outra partida', newMatch, true]]);
-  (window as unknown as { __done?: unknown }).__done = { winner: state.winner, scores: state.scores, hands: state.hand.number, reason: state.finishReason };
+    <p>${view.finishReason === 'passou com pedra na mão' ? 'Alguém passou com pedra na mão, o que encerra a partida.' : `Chegaram aos ${view.targetScore} pontos.`}</p>
+    <p class="total">Nós <b>${view.scores[t]}</b> × <b>${view.scores[1 - t]}</b> Eles</p>
+    ${view.isHost ? '' : '<p class="note">Quem criou a sala pode começar outra partida.</p>'}`;
+  openSheet(html, view.isHost
+    ? [['Jogar outra partida', () => act({ tipo: 'NOVA_PARTIDA' }), true], ['Sair da sala', leave]]
+    : [['Ver a mesa', () => undefined, true], ['Sair da sala', leave]]);
+  (window as unknown as { __done?: unknown }).__done = { winner: view.winner === t ? 'nos' : 'eles', scores: [view.scores[t], view.scores[1 - t]], hands: view.hand.number, reason: view.finishReason };
 }
 
 function showFive(): void {
-  const n = state.hand.doublesDealt[ME];
-  openSheet(`<p class="eyebrow">Carroças</p><h2>Você recebeu ${n} carroças</h2><p>Fique com ${state.config.fiveDoubles} pontos e continue com essa mão, ou embaralhe as pedras de novo.</p>`, [
-    [`Ficar com ${state.config.fiveDoubles} pontos`, () => send({ type: 'CHOOSE_FIVE_DOUBLES', seat: ME, choice: 'points' }), true],
-    ['Embaralhar de novo', () => send({ type: 'CHOOSE_FIVE_DOUBLES', seat: ME, choice: 'reshuffle' })],
+  if (!view) return;
+  const n = view.doublesDealtMine;
+  openSheet(`<p class="eyebrow">Carroças</p><h2>Você recebeu ${n} carroças</h2><p>Fique com ${view.fiveDoubles} pontos e continue com essa mão, ou embaralhe as pedras de novo.</p>`, [
+    [`Ficar com ${view.fiveDoubles} pontos`, () => act({ tipo: 'CINCO_CARROCAS', escolha: 'points' }), true],
+    ['Embaralhar de novo', () => act({ tipo: 'CINCO_CARROCAS', escolha: 'reshuffle' })],
   ]);
 }
 
-function newMatch(): void {
-  clearTimers();
-  const m = createMatch(secureSeed());
-  state = m.state;
-  galoDecision.clear();
-  void playEvents(m.events, state).then(() => { renderAll(); schedule(); });
+function leave(): void {
+  room.leaveRoom();
+  location.replace(location.pathname);
 }
 
 $('#menuBtn').addEventListener('click', () => {
-  clearTimers();
-  openSheet(`<p class="eyebrow">Menu</p><h2>Mesa de teste</h2><p>Partida offline contra três robôs, com as regras de Manaus da Ladies and Gentlemen. No produto final, quem decide as jogadas é o servidor.</p>`, [
-    ['Voltar ao jogo', () => schedule(), true],
-    [soundOn ? 'Desligar o som' : 'Ligar o som', () => { soundOn = !soundOn; schedule(); }],
-    ['Recomeçar partida', newMatch],
-  ]);
+  const code = view?.code;
+  const items: [string, () => void, boolean?][] = [
+    ['Voltar ao jogo', () => undefined, true],
+    [soundOn ? 'Desligar o som' : 'Ligar o som', () => { soundOn = !soundOn; }],
+  ];
+  if (view?.isHost && room.arbiter) items.push(['Recomeçar partida', () => room.arbiter?.newMatch()]);
+  items.push(['Sair da sala', leave]);
+  openSheet(`<p class="eyebrow">Menu</p><h2>${code ? `Sala ${code}` : 'Partida contra robôs'}</h2><p>${code ? 'Quem criou a sala é o juiz da partida: embaralha, distribui e confere cada jogada. Se alguém recarregar a página, volta para o mesmo lugar.' : 'Partida neste aparelho, contra três robôs, com as regras de Manaus.'}</p>`, items);
 });
+
+// ---------------------------------------------------------------------------
+// Entrada: criar sala, entrar com código ou jogar sozinho
+// ---------------------------------------------------------------------------
+const lobby = $('#lobby');
+const nameInput = $<HTMLInputElement>('#nome');
+const codeInput = $<HTMLInputElement>('#codigo');
+try { nameInput.value = localStorage.getItem('lg-domino-nome') ?? ''; } catch { /* sem armazenamento */ }
+codeInput.value = cleanCode(params.get('sala') ?? '');
+
+function myName(): string {
+  const n = cleanName(nameInput.value || 'Jogador');
+  try { localStorage.setItem('lg-domino-nome', n); } catch { /* sem armazenamento */ }
+  return n;
+}
+
+function showStart(msg = ''): void {
+  lobby.hidden = false;
+  $('#lb-start').hidden = false;
+  $('#lb-room').hidden = true;
+  $('#lb-msg').textContent = msg;
+  for (const b of lobby.querySelectorAll<HTMLButtonElement>('#lb-start button')) b.disabled = false;
+}
+
+function hideLobby(): void { lobby.hidden = true; }
+
+function showRoom(l: { code: string; seat: number; seats: SeatPublic[]; isHost: boolean }): void {
+  if (!firstView) return; // já em jogo
+  lobby.hidden = false;
+  $('#lb-start').hidden = true;
+  $('#lb-room').hidden = false;
+  $('#lb-code').textContent = l.code;
+  const rel = (p: number): number => (p + l.seat) % 4;
+  const label = ['Você', 'Adversário', 'Parceiro', 'Adversário'];
+  const rows = [0, 2, 1, 3].map((p) => {
+    const s = l.seats[rel(p)]!;
+    const who = p === 0 ? 'Você' : s.kind === 'vago' ? '<i>vago · robô se ninguém entrar</i>' : esc(s.name) + (s.online ? '' : ' <i>· fora do ar</i>');
+    return `<li class="${p === 0 || p === 2 ? 'us' : 'them'}"><small>${p === 0 || p === 2 ? 'Nós' : 'Eles'} · ${label[p]}</small><span>${who}</span></li>`;
+  }).join('');
+  $('#lb-seats').innerHTML = rows;
+  $('#comecar').hidden = !l.isHost;
+  $('#lb-wait').hidden = l.isHost;
+  (window as unknown as { __code?: string }).__code = l.code;
+  if (fast && l.isHost) {
+    const want = Number(params.get('esperar') ?? 0);
+    const humans = l.seats.filter((s) => s.kind === 'convidado').length;
+    if (humans >= want) setTimeout(() => room.start(), 50);
+  }
+}
+
+$('#criar').addEventListener('click', async () => {
+  const name = myName();
+  for (const b of lobby.querySelectorAll<HTMLButtonElement>('#lb-start button')) b.disabled = true;
+  $('#lb-msg').textContent = 'Abrindo a sala…';
+  try {
+    await room.createHost(name);
+  } catch {
+    showStart('Não deu para abrir a sala daqui (sem conexão entre celulares neste endereço). Você pode jogar sozinho contra robôs.');
+  }
+});
+
+$('#entrar').addEventListener('click', () => {
+  const code = cleanCode(codeInput.value);
+  if (code.length !== 4) { $('#lb-msg').textContent = 'O código da sala tem 4 letras ou números.'; codeInput.focus(); return; }
+  const name = myName();
+  $('#lb-start').hidden = true;
+  $('#lb-room').hidden = false;
+  $('#lb-code').textContent = code;
+  $('#lb-seats').innerHTML = '';
+  $('#comecar').hidden = true;
+  $('#lb-wait').hidden = false;
+  room.joinGuest(code, name);
+});
+
+codeInput.addEventListener('input', () => { codeInput.value = cleanCode(codeInput.value); });
+$('#sozinho').addEventListener('click', () => room.createSolo(myName()));
+$('#comecar').addEventListener('click', () => room.start());
+$('#sairSala').addEventListener('click', leave);
+$('#convidar').addEventListener('click', async () => {
+  const code = $('#lb-code').textContent ?? '';
+  const url = `${location.origin}${location.pathname}?sala=${code}`;
+  const text = `Bora jogar dominó? Sala ${code}: ${url}`;
+  try {
+    if (navigator.share) { await navigator.share({ title: 'Dominó - Ladies and Gentlemen', text, url }); return; }
+  } catch { /* cancelado ou bloqueado: copia */ }
+  try { await navigator.clipboard.writeText(text); $('#lb-status').textContent = 'Link copiado. Mande para a turma.'; }
+  catch { $('#lb-status').textContent = `Mande este link: ${url}`; }
+});
+
+// ---------------------------------------------------------------------------
+// Modo de teste automático (?auto): joga sozinho por este aparelho, pela mesma rede.
+// ---------------------------------------------------------------------------
+let autoVersion = -1;
+function autoAct(): void {
+  if (!fast || !view || view.version === autoVersion) return;
+  autoVersion = view.version;
+  if (view.countOptions) {
+    const tp = view.hand.board ? tablePoints(view.hand.board) : 0;
+    act({ tipo: 'CONTAR', opcao: Math.max(0, view.countOptions.indexOf(tp)) });
+  }
+  if (view.canChooseFiveDoubles) { act({ tipo: 'CINCO_CARROCAS', escolha: 'points' }); return; }
+  if (view.status === 'playing' && view.hand.phase === 'playing' && view.hand.turn === me()) {
+    const p = view.legal[0];
+    setTimeout(() => act(p ? { tipo: 'JOGAR_PECA', peca: p.tile, ponta: p.arm } : { tipo: 'PASSAR' }), 5);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Início
 // ---------------------------------------------------------------------------
-addEventListener('resize', () => { sizeCanvases(); renderTray(); });
-requestAnimationFrame(() => {
-  sizeCanvases();
-  renderAll();
-  toast(state.hand.starter === ME ? 'Você tem a carroça de sena: é sua saída' : `${NAMES[state.hand.starter]} sai com a carroça de sena`);
-  schedule();
-});
+addEventListener('resize', () => { if (view) { sizeCanvases(); renderTray(); } });
+
+const session = loadSession();
+if (fast && params.has('criar')) {
+  nameInput.value = params.get('nome') ?? 'Anfitrião';
+  $('#criar').click();
+} else if (fast && params.has('entrar')) {
+  nameInput.value = params.get('nome') ?? 'Convidado';
+  codeInput.value = cleanCode(params.get('entrar') ?? '');
+  $('#entrar').click();
+} else if (fast && params.has('sozinho')) {
+  room.createSolo('Você');
+} else if (session && session.papel === 'anfitriao') {
+  // Recarregou a página: recria a sala com o mesmo código e o estado salvo.
+  showStart('Recuperando a sua sala…');
+  room.createHost(session.nome, session.codigo).catch(() => showStart('Não deu para recuperar a sala. Crie outra.'));
+} else if (session && session.papel === 'convidado') {
+  nameInput.value = session.nome;
+  codeInput.value = session.codigo;
+  $('#entrar').click();
+} else {
+  showStart();
+}
+
 // Ganchos de teste automatizado.
-const w = window as unknown as { __state?: () => MatchState; __firstTarget?: () => { x: number; y: number } | null };
-w.__state = () => state;
+const w = window as unknown as { __view?: () => NetView | null; __room?: Room; __firstTarget?: () => { x: number; y: number } | null };
+w.__view = () => view;
+w.__room = room;
 w.__firstTarget = () => {
   const t = targets[0];
   if (!t) return null;
@@ -841,4 +932,3 @@ w.__firstTarget = () => {
   const br = board.getBoundingClientRect();
   return { x: br.left + p.x + p.w / 2, y: br.top + p.y + p.h / 2 };
 };
-void teamOf;

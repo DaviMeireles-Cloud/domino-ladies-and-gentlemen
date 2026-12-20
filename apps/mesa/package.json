@@ -7,12 +7,17 @@
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "esbuild test/layout-check.ts --bundle --platform=node --format=esm --alias:@domino/rules=../../packages/rules/src/index.ts --outfile=dist/layout-check.mjs --log-level=warning && node dist/layout-check.mjs 6.9 9.9 1000"
+    "test": "esbuild test/layout-check.ts --bundle --platform=node --format=esm --alias:@domino/rules=../../packages/rules/src/index.ts --outfile=test/.out/layout-check.mjs --log-level=warning && node test/.out/layout-check.mjs 6.9 9.9 1000",
+    "test:p2p": "node test/p2p/peerserver.cjs & sleep 2 && (cd dist && python3 -m http.server 8766 >/dev/null 2>&1 &) && sleep 1 && node test/p2p/p2p-test.mjs full"
   },
   "dependencies": {
     "@domino/rules": "*"
   },
   "devDependencies": {
-    "esbuild": "^0.24.0"
+    "esbuild": "^0.24.0",
+    "express": "^4.21.0",
+    "peer": "1.0.2",
+    "peerjs": "1.5.5",
+    "puppeteer-core": "^23.0.0"
   }
 }
