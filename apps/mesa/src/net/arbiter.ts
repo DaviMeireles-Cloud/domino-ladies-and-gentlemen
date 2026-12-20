@@ -2,8 +2,8 @@
  * Árbitro da partida, rodando no aparelho do anfitrião.
  *
  * Guarda o estado completo (as 28 pedras embaralhadas e a mão de cada um), aplica as
- * regras pelo motor (@domino/rules), joga pelos robôs nos lugares vazios, cuida dos
- * 12 segundos da vez e entrega a cada jogador só a visão dele.
+ * regras pelo motor (@domino/rules), joga pelos robôs nos lugares vazios, cuida do
+ * tempo da vez e entrega a cada jogador só a visão dele.
  */
 import {
   apply,
@@ -112,8 +112,8 @@ export class Arbiter {
     this.seats = this.seats.map((s) => (s.kind === 'vago' ? { name: BOT_NAMES[b++] ?? 'Robô', kind: 'robo', playerId: null, online: true } : s));
     const m = createMatch(secureSeed());
     this.state = m.state;
-    this.broadcastAll(m.events);
     this.schedule();
+    this.broadcastAll(m.events);
   }
 
   newMatch(): void {
@@ -121,14 +121,14 @@ export class Arbiter {
     const m = createMatch(secureSeed());
     this.state = m.state;
     this.galoDecision.clear();
-    this.broadcastAll(m.events);
     this.schedule();
+    this.broadcastAll(m.events);
   }
 
   /** Retoma depois que o anfitrião recarregou a página. */
   resume(): void {
-    this.broadcastAll([]);
     this.schedule();
+    this.broadcastAll([]);
   }
 
   // -------------------------------------------------------------------------
@@ -171,8 +171,9 @@ export class Arbiter {
     }
     this.clearTimers();
     this.state = res.state;
-    this.broadcastAll(res.events);
+    // Primeiro liga o relógio, depois envia: assim cada aparelho recebe o tempo restante da vez.
     this.schedule();
+    this.broadcastAll(res.events);
     return true;
   }
 
@@ -275,7 +276,7 @@ export class Arbiter {
       if (pc && !this.isBot(pc.seat)) delay = 5000; // dá tempo de a pessoa contar
       this.later(delay, () => this.botPlay(turn));
     } else {
-      // Pessoa (anfitrião ou convidado, conectado ou não): 12 s, depois jogada automática.
+      // Pessoa (anfitrião ou convidado, conectado ou não): tempo da regra (20 s), depois jogada automática.
       const ms = st.config.turnSeconds * 1000;
       this.deadline = Date.now() + ms;
       this.timers.push(window.setTimeout(() => this.run({ type: 'TIMEOUT', seat: turn }, null), ms));

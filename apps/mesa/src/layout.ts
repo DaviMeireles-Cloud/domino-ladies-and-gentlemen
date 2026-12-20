@@ -1,11 +1,7 @@
 /**
  * Posição das pedras na mesa, vista de cima (unidades: 1 = largura de uma pedra).
  *
- * Cada braço anda em linha reta e, ao chegar na borda, faz uma curva em "L" e volta na
- * fileira de baixo (ou de cima), como na mesa de verdade. Cada braço fica num quadrante,
- * para que os quatro (inclusive o bucho) não se cruzem:
- *   esquerda → sobe pelo lado esquerdo   ·   direita → desce pelo lado direito
- *   cima (bucho) → vai para a direita    ·   baixo (bucho) → vai para a esquerda
+ * Cada braço anda em linha reta e vira 90° na borda, como na mesa de referência.
  */
 import type { Arm, Board, Tile } from '@domino/rules';
 
@@ -26,69 +22,132 @@ interface Turtle {
   y: number;
   dx: number;
   dy: number;
-  tx: number;
-  ty: number;
-  axis: 'x' | 'y';
-  lo: number;
-  hi: number;
-  /** Acabou de fazer a curva: uma carroça aqui fica alinhada, para não encostar na pedra da curva. */
-  turned?: boolean;
+  /** Até onde o braço pode ir em cada sentido (+x, −x, +y, −y). Encolhe a cada volta completa. */
+  lim: { px: number; nx: number; py: number; ny: number };
+  /** Quadrante do braço: nenhuma pedra dele sai daqui, para não invadir o caminho dos outros. */
+  zone: { x0: number; x1: number; y0: number; y1: number };
+  turns: number;
 }
 
 export const ARMS: Arm[] = ['left', 'right', 'up', 'down'];
-const INNER = 2.3;
+/** Folga em volta da linha central e da coluna do bucho. */
+const INNER = 1.7;
 
+/**
+ * Como na mesa de referência: a fileira anda reto até a borda, vira 90° (sempre no sentido
+ * horário) e segue pela lateral. Cada braço fica no seu quadrante:
+ *   direita → desce pela borda direita · esquerda → sobe pela borda esquerda
+ *   cima (bucho) → segue pelo alto para a direita · baixo (bucho) → segue por baixo para a esquerda
+ */
 function startTurtles(board: Board, hx: number, hy: number): Record<Arm, Turtle> {
   const d = board.openingIsDouble;
+  const I = Infinity, c = d ? 0.48 : 0.98;
   return {
-    left: { x: d ? -0.5 : -1, y: 0, dx: -1, dy: 0, tx: 0, ty: -1, axis: 'x', lo: -hx, hi: -INNER },
-    right: { x: d ? 0.5 : 1, y: 0, dx: 1, dy: 0, tx: 0, ty: 1, axis: 'x', lo: INNER, hi: hx },
-    up: { x: 0, y: -1, dx: 0, dy: -1, tx: 1, ty: 0, axis: 'y', lo: -hy, hi: -INNER },
-    down: { x: 0, y: 1, dx: 0, dy: 1, tx: -1, ty: 0, axis: 'y', lo: INNER, hi: hy },
+    left: { x: d ? -0.5 : -1, y: 0, dx: -1, dy: 0, turns: 0, lim: { nx: -hx, ny: -hy, px: -INNER, py: -INNER }, zone: { x0: -I, x1: -c, y0: -I, y1: 0.52 } },
+    right: { x: d ? 0.5 : 1, y: 0, dx: 1, dy: 0, turns: 0, lim: { px: hx, py: hy, nx: INNER, ny: INNER }, zone: { x0: c, x1: I, y0: -0.52, y1: I } },
+    up: { x: 0, y: -1, dx: 0, dy: -1, turns: 0, lim: { ny: -hy, px: hx, py: -INNER, nx: INNER }, zone: { x0: -1.02, x1: I, y0: -I, y1: -0.98 } },
+    down: { x: 0, y: 1, dx: 0, dy: 1, turns: 0, lim: { py: hy, nx: -hx, ny: INNER, px: -INNER }, zone: { x0: -I, x1: 1.02, y0: 0.98, y1: I } },
   };
 }
 
-function orient(horiz: boolean, sign: number, inner: number, outer: number): [number, number] {
-  // A metade "inner" fica do lado de onde a fileira veio.
-  void horiz;
+function limitFor(t: Turtle): number {
+  if (t.dx > 0) return t.lim.px;
+  if (t.dx < 0) return t.lim.nx;
+  if (t.dy > 0) return t.lim.py;
+  return t.lim.ny;
+}
+
+/** Valores das metades: a metade "inner" fica do lado de onde a fileira veio. */
+function halves(sign: number, inner: number, outer: number): [number, number] {
   return sign > 0 ? [inner, outer] : [outer, inner];
 }
 
-function step(t: Turtle, inner: number, outer: number, key: string): Rect {
-  const dbl = inner === outer && !t.turned;
-  t.turned = false;
+/** Pedra seguindo reto. */
+function straight(t: Turtle, inner: number, outer: number, key: string): { rect: Rect; next: Turtle } {
+  const dbl = inner === outer;
   const len = dbl ? 1 : 2;
-  const sign = t.axis === 'x' ? t.dx : t.dy;
-  const endAlong = (t.axis === 'x' ? t.x : t.y) + sign * len;
-  const overflow = (sign < 0 && endAlong < t.lo) || (sign > 0 && endAlong > t.hi);
+  const sign = t.dx !== 0 ? t.dx : t.dy;
+  const horiz = (t.dx !== 0) !== dbl;
+  const [v1, v2] = dbl ? [inner, inner] : halves(sign, inner, outer);
+  return {
+    rect: { cx: t.x + (t.dx * len) / 2, cy: t.y + (t.dy * len) / 2, w: horiz ? 2 : 1, h: horiz ? 1 : 2, v1, v2, key },
+    next: { ...t, x: t.x + t.dx * len, y: t.y + t.dy * len },
+  };
+}
 
-  if (!overflow) {
-    const horiz = (t.dx !== 0) !== dbl;
-    const cx = t.x + (t.dx * len) / 2;
-    const cy = t.y + (t.dy * len) / 2;
-    const [v1, v2] = dbl ? [inner, inner] : orient(horiz, sign, inner, outer);
-    t.x += t.dx * len;
-    t.y += t.dy * len;
-    return { cx, cy, w: horiz ? 2 : 1, h: horiz ? 1 : 2, v1, v2, key };
+/** Curva de 90°: a pedra fica atravessada logo depois da ponta e a fileira segue no novo sentido. */
+function turn(t: Turtle, inner: number, outer: number, key: string, cw: boolean): { rect: Rect; next: Turtle } {
+  const tx = cw ? -t.dy : t.dy, ty = cw ? t.dx : -t.dx;
+  const horiz = tx !== 0;
+  const [v1, v2] = halves(horiz ? tx : ty, inner, outer);
+  return {
+    rect: { cx: t.x + t.dx * 0.5 + tx * 0.5, cy: t.y + t.dy * 0.5 + ty * 0.5, w: horiz ? 2 : 1, h: horiz ? 1 : 2, v1, v2, key },
+    next: { ...t, x: t.x + t.dx * 0.5 + tx * 1.5, y: t.y + t.dy * 0.5 + ty * 1.5, dx: tx, dy: ty, turns: t.turns + 1 },
+  };
+}
+
+function inZone(r: Rect, z: Turtle['zone']): boolean {
+  return r.cx - r.w / 2 >= z.x0 && r.cx + r.w / 2 <= z.x1 && r.cy - r.h / 2 >= z.y0 && r.cy + r.h / 2 <= z.y1;
+}
+
+function clash(r: Rect, others: Rect[], prev: Rect | undefined, zone?: Turtle['zone'], arm?: Arm): boolean {
+  if (zone && !inZone(r, zone)) return true;
+  const m = 0.12;
+  for (const o of others) {
+    if (o === prev || (arm && o.key === `reserved-${arm}`)) continue;
+    if (Math.abs(r.cx - o.cx) < (r.w + o.w) / 2 + m && Math.abs(r.cy - o.cy) < (r.h + o.h) / 2 + m) return true;
   }
+  return false;
+}
 
-  // Curva: a pedra fica atravessada na ponta e a fileira volta no sentido contrário.
-  const horiz = t.tx !== 0;
-  const cx = t.x + t.dx * 0.5 + t.tx * 0.5;
-  const cy = t.y + t.dy * 0.5 + t.ty * 0.5;
-  const [v1, v2] = orient(horiz, horiz ? t.tx : t.ty, inner, outer);
-  t.x = t.x + t.dx + t.tx * 2;
-  t.y = t.y + t.dy + t.ty * 2;
-  t.dx = -t.dx;
-  t.dy = -t.dy;
-  t.turned = true;
-  return { cx, cy, w: horiz ? 2 : 1, h: horiz ? 1 : 2, v1, v2, key };
+/** Existe caminho livre por mais `depth` pedras a partir daqui? (evita a fileira entrar num beco) */
+function viable(t: Turtle, depth: number, all: Rect[], prev: Rect, arm: Arm): boolean {
+  if (depth === 0) return true;
+  for (const o of [straight(t, 1, 2, ''), turn(t, 1, 2, '', true), turn(t, 1, 2, '', false)]) {
+    if (!clash(o.rect, all, prev, t.zone, arm) && viable(o.next, depth - 1, [...all, o.rect], o.rect, arm)) return true;
+  }
+  return false;
+}
+
+/**
+ * Escolhe onde a próxima pedra do braço entra: reto enquanto couber na borda; na borda,
+ * vira 90° no sentido horário. Nunca encosta numa pedra que não seja a anterior, e evita
+ * caminhos sem saída olhando cinco pedras à frente. Se for preciso, sai da borda e a mesa
+ * diminui o zoom.
+ */
+function step(t: Turtle, inner: number, outer: number, key: string, prev: Rect, all: Rect[], arm: Arm): Rect {
+  const s = straight(t, inner, outer, key);
+  const sign = t.dx !== 0 ? t.dx : t.dy;
+  const end = t.dx !== 0 ? s.next.x : s.next.y;
+  const lim = limitFor(t);
+  const inside = sign > 0 ? end <= lim : end >= lim;
+  const cw = turn(t, inner, outer, key, true);
+  const ccw = turn(t, inner, outer, key, false);
+  // Para fora = afastando do centro da mesa. Depois da 2ª curva a fileira só vira para fora,
+  // senão ela se fecha num caracol e fica sem saída; a mesa diminui o zoom para caber.
+  const out = (o: { next: Turtle }): boolean => o.next.dx * t.x + o.next.dy * t.y > 0;
+  const okTurn = (o: { next: Turtle }, isCw: boolean): boolean => (t.turns < 2 ? isCw || out(o) : out(o));
+  const options = (inside
+    ? [s, cw, ccw].filter((o) => o === s || okTurn(o, o === cw))
+    : [cw, ccw, s].filter((o) => (o === s ? out(s) : okTurn(o, o === cw)))
+  );
+  if (!options.length) options.push(s, cw, ccw);
+  const free = options.filter((o) => !clash(o.rect, all, prev, t.zone, arm));
+  const loose = free.length ? free : options.filter((o) => !clash(o.rect, all, prev, undefined, arm));
+  const pick = loose.find((o) => viable(o.next, 5, [...all, o.rect], o.rect, arm)) ?? loose[0] ?? s;
+  Object.assign(t, pick.next);
+  all.push(pick.rect);
+  return pick.rect;
 }
 
 export interface Layout {
   rects: Rect[];
   /** Onde a próxima pedra entraria em cada braço (para desenhar as pontas). */
   turtles: Record<Arm, Turtle>;
+  /** Última pedra de cada braço (a que a próxima vai encostar). */
+  last: Record<Arm, Rect>;
+  /** Todas as pedras já postas, para conferir encostos. */
+  all: Rect[];
 }
 
 export function layoutBoard(board: Board, hx: number, hy: number): Layout {
@@ -99,17 +158,28 @@ export function layoutBoard(board: Board, hx: number, hy: number): Layout {
       : { cx: 0, cy: 0, w: 2, h: 1, v1: o.a, v2: o.b, key: 'opening' },
   ];
   const turtles = startTurtles(board, hx, hy);
-  for (const arm of ARMS) {
-    board.arms[arm].forEach((p, i) => rects.push(step(turtles[arm], p.inner, p.outer, `${arm}-${i}`)));
+  const all: Rect[] = [rects[0]!];
+  if (board.openingIsDouble) {
+    // Reserva o começo das colunas do bucho, para os braços laterais não ocuparem a saída delas.
+    all.push({ cx: 0, cy: -3.05, w: 2.1, h: 4.1, v1: 0, v2: 0, key: 'reserved-up' });
+    all.push({ cx: 0, cy: 3.05, w: 2.1, h: 4.1, v1: 0, v2: 0, key: 'reserved-down' });
   }
-  return { rects, turtles };
+  const last: Record<Arm, Rect> = { left: rects[0]!, right: rects[0]!, up: rects[0]!, down: rects[0]! };
+  for (const arm of ARMS) {
+    board.arms[arm].forEach((p, i) => {
+      const r = step(turtles[arm], p.inner, p.outer, `${arm}-${i}`, last[arm], all, arm);
+      last[arm] = r;
+      rects.push(r);
+    });
+  }
+  return { rects, turtles, last, all };
 }
 
 /** Retângulo onde a pedra entraria se fosse jogada naquele braço. */
 export function targetRect(layout: Layout, arm: Arm, end: number, t: Tile): Rect {
   const tu = { ...layout.turtles[arm] };
   const outer = t.a === end ? t.b : t.a;
-  return step(tu, end, outer, `target-${arm}`);
+  return step(tu, end, outer, `target-${arm}`, layout.last[arm], [...layout.all], arm);
 }
 
 export function openingRect(t: Tile): Rect {

@@ -25,7 +25,7 @@ export interface RulesConfig {
 
 export const defaultConfig: RulesConfig = {
   targetScore: 200,
-  turnSeconds: 12,
+  turnSeconds: 20,
   openingWithoutDouble: 20,
   simplePass: 20,
   dominoWithDouble: 20,

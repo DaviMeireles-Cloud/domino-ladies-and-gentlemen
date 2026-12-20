@@ -19,7 +19,8 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const params = new URLSearchParams(location.search);
 const fast = params.has('auto');
-const TURN_MS = 12000;
+/** Duração da vez (vem do árbitro; 20 s pela regra atual). */
+const turnMs = (): number => (view?.turnSeconds ?? 20) * 1000;
 
 // ---------------------------------------------------------------------------
 // Estado da tela
@@ -40,7 +41,6 @@ const pos = (seat: number): number => (seat - me() + 4) % 4;
 const seatAt = (p: number): number => (p + me()) % 4;
 const nameOf = (seat: number): string => (seat === me() ? 'Você' : view?.names[seat] || 'Jogador');
 const teamName = (t: number): string => (view && t === view.team ? 'Nós' : 'Eles');
-const tone = (t: number): 'gold' | 'plain' => (view && t === view.team ? 'gold' : 'plain');
 
 const room = new Room({
   onView: (v, events) => { queue(() => applyView(v, events)); },
@@ -137,7 +137,8 @@ function computeView(rects: Rect[]): void {
 }
 
 function toPx(r: Rect): { x: number; y: number; w: number; h: number } {
-  const gap = viewport.s * 0.05;
+  // Pedras encostadas, como na mesa de verdade: a borda bege de cada uma faz a separação.
+  const gap = 0;
   return {
     x: viewport.ox + (r.cx - r.w / 2) * viewport.s + gap,
     y: viewport.oy + (r.cy - r.h / 2) * viewport.s + gap,
@@ -255,7 +256,7 @@ function renderChips(): void {
     const off = !view.online[seat] && !robot;
     el.querySelector('.av span')!.textContent = name.charAt(0).toUpperCase();
     el.querySelector('.who b')!.textContent = name;
-    el.querySelector('.who small')!.textContent = off ? 'fora do ar' : robot ? (p === 2 ? 'Parceiro robô' : 'Robô') : p === 2 ? 'Parceiro' : 'Adversário';
+    el.querySelector('.who small')!.textContent = off ? 'fora do ar' : p === 2 ? 'Parceiro' : robot ? 'Robô' : 'Adversário';
     el.querySelector('.backs')!.innerHTML = `${'<i></i>'.repeat(n)}<span>${n}</span>`;
     el.classList.toggle('off', off);
     el.classList.toggle('turn', view.hand.phase === 'playing' && view.hand.turn === seat && view.status === 'playing');
@@ -268,9 +269,10 @@ function restartClock(): void {
   const turn = view.hand.turn;
   const el = turn === me() ? $('#timer') : chipsEl.querySelector<HTMLElement>(`.pos-${pos(turn)} .ring`);
   if (!el) return;
-  const left = view.turnMsLeft ?? TURN_MS;
-  el.style.animationDuration = `${TURN_MS}ms`;
-  el.style.animationDelay = `${-(TURN_MS - Math.min(TURN_MS, left))}ms`;
+  const total = turnMs();
+  const left = view.turnMsLeft ?? total;
+  el.style.animationDuration = `${total}ms`;
+  el.style.animationDelay = `${-(total - Math.min(total, left))}ms`;
   void el.offsetWidth;
   el.classList.add('run');
 }
@@ -284,7 +286,7 @@ function renderBar(): void {
   $('#handLabel').textContent = `${view.code ? `Sala ${view.code} · ` : ''}Mão ${h.number} · até ${view.targetScore}`;
   document.body.classList.toggle('my-turn', mine);
   $('#meInitial').textContent = (view.names[me()] || 'V').charAt(0).toUpperCase();
-  statusEl.textContent = view.status === 'finished'
+  if (!statusEl.classList.contains('msg')) statusEl.textContent = view.status === 'finished'
     ? 'Partida encerrada'
     : h.phase === 'ended'
       ? 'Fim da mão'
@@ -327,17 +329,21 @@ function renderAll(): void {
 // ---------------------------------------------------------------------------
 // Avisos
 // ---------------------------------------------------------------------------
+/**
+ * Avisos curtos aparecem na linha de status, abaixo da mesa (como "Fulano jogou 0|2" na
+ * mesa de referência), para nunca cobrir as pedras.
+ */
+let msgTimer = 0;
 function toast(text: string, kind: 'gold' | 'plain' | 'bad' = 'plain'): void {
-  const box = $('#toasts');
-  const last = box.lastElementChild as HTMLElement | null;
-  if (last && last.textContent === text && !last.classList.contains('out')) return;
-  const el = document.createElement('div');
-  el.className = `toast ${kind}`;
-  el.textContent = text;
-  box.append(el);
-  while (box.children.length > 3) box.firstElementChild!.remove();
-  setTimeout(() => el.classList.add('out'), fast ? 300 : 2600);
-  setTimeout(() => el.remove(), fast ? 600 : 3100);
+  statusEl.textContent = text;
+  statusEl.dataset.kind = kind;
+  statusEl.classList.add('msg');
+  clearTimeout(msgTimer);
+  msgTimer = window.setTimeout(() => {
+    statusEl.classList.remove('msg');
+    delete statusEl.dataset.kind;
+    renderBar();
+  }, fast ? 300 : 2600);
 }
 
 function bubble(seat: number, text: string): void {
@@ -357,6 +363,21 @@ function bump(team: number): void {
   el.classList.remove('bump');
   void el.offsetWidth;
   el.classList.add('bump');
+}
+
+/** Mostra "+15" ao lado do placar da dupla que marcou (soma o que chega junto). */
+function gain(team: number, points: number): void {
+  if (!view || points <= 0) return;
+  const el = $(team === view.team ? '#g0' : '#g1');
+  const now = Date.now();
+  const recent = Number(el.dataset.at ?? 0) > now - 400;
+  const total = (recent ? Number(el.dataset.v ?? 0) : 0) + points;
+  el.dataset.v = String(total);
+  el.dataset.at = String(now);
+  el.textContent = `+${total}`;
+  el.classList.remove('show');
+  void el.offsetWidth;
+  el.classList.add('show');
 }
 
 let netTimer = 0;
@@ -473,25 +494,21 @@ async function playEvents(events: GameEvent[], prevBoard: NetView['hand']['board
         hiddenKey = null;
         drawBoard();
         clack(1);
-        if (ev.auto && ev.seat === me()) toast('Tempo esgotado: a pedra foi jogada sozinha', 'bad');
+        if (ev.auto && ev.seat === me()) toast('Tempo esgotado: jogada automática', 'bad');
+        else if (ev.seat !== me()) toast(`${nameOf(ev.seat)} jogou ${ev.tile.replace('-', '|')}`);
         break;
       }
       case 'PASSED':
         bubble(ev.seat, ev.seat === me() ? (ev.auto ? 'Tempo esgotado: você passou' : 'Você passou') : 'Passou');
         break;
       case 'PASS_POINTS':
-        toast(`Passe: +${ev.points} para ${teamName(ev.to)}`, tone(ev.to));
-        break;
+        break; // os pontos aparecem como "+20" ao lado do placar
       case 'ILLEGAL_PASS':
         toast(`${ev.seat === me() ? 'Você passou' : `${nameOf(ev.seat)} passou`} com pedra na mão: partida perdida`, 'bad');
         break;
       case 'COUNT_CHOSEN':
-        if (ev.seat === me()) {
-          if (ev.correct) toast(ev.truePoints ? `Contou certo: +${ev.truePoints}` : 'Certo: sem pontos', 'gold');
-          else toast(`Errou: era ${ev.truePoints || 'sem pontos'}. ${ev.chosen ? `+${ev.chosen} para Eles` : ''}`.trim(), 'bad');
-        } else if (ev.truePoints || !ev.correct) {
-          bubble(ev.seat, ev.correct ? `Marcou ${ev.truePoints}` : `Errou a conta (${ev.chosen})`);
-        }
+        // Acertou: só o "+15" ao lado do placar. Errou: avisa qual era a conta.
+        if (ev.seat === me() && !ev.correct) toast(`Conta errada: era ${ev.truePoints || 'sem pontos'}`, 'bad');
         break;
       case 'COUNT_EXPIRED':
         if (ev.seat === me() && ev.lostPoints) toast(`Não marcou a tempo: perdeu ${ev.lostPoints}`, 'bad');
@@ -500,27 +517,26 @@ async function playEvents(events: GameEvent[], prevBoard: NetView['hand']['board
         bubble(ev.seat, 'Galo!');
         break;
       case 'GALO_RESOLVED':
-        if (ev.happened && ev.called) toast(`Galo de ${ev.seat === me() ? 'você' : nameOf(ev.seat)}: +${ev.points} para ${teamName(ev.to)}`, tone(ev.to));
-        else if (ev.happened) toast(`Deu galo e ninguém cantou: +${ev.points} para ${teamName(ev.to)}`, view && ev.to === view.team ? 'gold' : 'bad');
-        else toast(`Galo cantado sem acontecer: +${ev.points} para ${teamName(ev.to)}`, view && ev.to === view.team ? 'gold' : 'bad');
+        if (ev.happened && !ev.called) toast('Deu galo e ninguém cantou', 'bad');
+        else if (!ev.happened) toast('Galo cantado sem acontecer', 'bad');
         break;
       case 'GALO_FALSE_CALL':
-        toast(`Galo sem galo: +${ev.points} para ${teamName(ev.to)}`, view && ev.to === view.team ? 'gold' : 'bad');
+        toast('Galo cantado sem ter galo', 'bad');
         break;
       case 'FOUR_DOUBLES_ANNOUNCED':
         bubble(ev.seat, '4 carroças!');
         break;
       case 'FOUR_DOUBLES_COMPLETED':
-        toast(`4 carroças deitadas: +${ev.points} para ${teamName(ev.to)}`, tone(ev.to));
         break;
       case 'FIVE_DOUBLES_CHOICE':
-        toast(ev.choice === 'points' ? `${ev.seat === me() ? 'Você' : nameOf(ev.seat)} ficou com os 50 das carroças` : 'Carroças demais: pedras embaralhadas de novo');
+        if (ev.choice === 'reshuffle') toast('Carroças demais: pedras embaralhadas de novo');
         break;
       case 'OPENING_WITHOUT_DOUBLE':
-        toast(`${ev.seat === me() ? 'Você não tem' : `${nameOf(ev.seat)} não tem`} carroça: +${ev.points} para ${teamName(ev.to)}`);
+        toast(`${ev.seat === me() ? 'Você está' : `${nameOf(ev.seat)} está`} sem carroça para sair`);
         break;
       case 'POINTS':
         bump(ev.to);
+        gain(ev.to, ev.points);
         break;
       case 'DOMINO':
       case 'BLOCKED':

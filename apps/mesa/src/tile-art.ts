@@ -1,18 +1,24 @@
 /**
- * Desenho das pedras de marfim (Canvas 2D): face com brilho, espessura, linha central
- * cavada, pino de latão e pontos em baixo relevo. Luz sempre vindo de cima à esquerda.
- * Cada pedra é desenhada uma vez por tamanho e guardada em cache.
+ * Desenho das pedras, plano (vista de cima), no estilo da referência do usuário:
+ * marfim liso, borda bege fina, bolinhas pretas grandes, linha central fina e um pino
+ * dourado pequeno. Sem sombra e sem espessura. Cada pedra é desenhada uma vez por tamanho.
  */
 
+/** Posição das bolinhas dentro de meia pedra (quadrado 0..1). */
 const PIPS: Record<number, [number, number][]> = {
   0: [],
   1: [[0.5, 0.5]],
-  2: [[0.27, 0.27], [0.73, 0.73]],
-  3: [[0.27, 0.27], [0.5, 0.5], [0.73, 0.73]],
-  4: [[0.27, 0.27], [0.73, 0.27], [0.27, 0.73], [0.73, 0.73]],
-  5: [[0.27, 0.27], [0.73, 0.27], [0.5, 0.5], [0.27, 0.73], [0.73, 0.73]],
-  6: [[0.27, 0.24], [0.73, 0.24], [0.27, 0.5], [0.73, 0.5], [0.27, 0.76], [0.73, 0.76]],
+  2: [[0.26, 0.26], [0.74, 0.74]],
+  3: [[0.26, 0.26], [0.5, 0.5], [0.74, 0.74]],
+  4: [[0.26, 0.26], [0.74, 0.26], [0.26, 0.74], [0.74, 0.74]],
+  5: [[0.26, 0.26], [0.74, 0.26], [0.5, 0.5], [0.26, 0.74], [0.74, 0.74]],
+  6: [[0.27, 0.22], [0.73, 0.22], [0.27, 0.5], [0.73, 0.5], [0.27, 0.78], [0.73, 0.78]],
 };
+
+const FACE = '#f6f0e1';
+const EDGE = '#cbb993';
+const LINE = '#b9a882';
+const PIP = '#141110';
 
 function rr(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number): void {
   ctx.beginPath();
@@ -24,164 +30,90 @@ function rr(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: n
   ctx.closePath();
 }
 
-function pip(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number): void {
-  const g = ctx.createRadialGradient(cx - r * 0.35, cy - r * 0.35, r * 0.1, cx, cy, r);
-  g.addColorStop(0, '#0b0806');
-  g.addColorStop(0.8, '#1d1711');
-  g.addColorStop(1, '#3d3226');
-  ctx.fillStyle = g;
-  ctx.beginPath();
-  ctx.arc(cx, cy, r, 0, Math.PI * 2);
-  ctx.fill();
-  // Parede de baixo à direita pega luz: dá a sensação de ponto cavado.
-  ctx.strokeStyle = 'rgba(255,252,240,.75)';
-  ctx.lineWidth = Math.max(0.8, r * 0.22);
-  ctx.beginPath();
-  ctx.arc(cx, cy, r * 0.95, -0.1 * Math.PI, 0.62 * Math.PI);
-  ctx.stroke();
-}
-
 function half(ctx: CanvasRenderingContext2D, x: number, y: number, s: number, value: number, transpose: boolean): void {
-  const pad = s * 0.1;
+  const pad = s * 0.08;
   const inner = s - pad * 2;
-  const r = s * 0.098;
+  const r = s * 0.112;
+  ctx.fillStyle = PIP;
   for (const [px, py] of PIPS[value] ?? []) {
     const [u, v] = transpose ? [py, px] : [px, py];
-    pip(ctx, x + pad + u * inner, y + pad + v * inner, r);
+    ctx.beginPath();
+    ctx.arc(x + pad + u * inner, y + pad + v * inner, r, 0, Math.PI * 2);
+    ctx.fill();
   }
 }
 
 export interface TileArtOptions {
+  /** Mantido por compatibilidade: as pedras agora são planas, sem sombra. */
   shadow?: boolean;
   back?: boolean;
 }
 
-/**
- * Pinta uma pedra no contexto. (w, h) é o tamanho total; a espessura ocupa a faixa de baixo.
- * Pedra deitada quando w > h.
- */
+/** Pinta uma pedra plana no contexto. Pedra deitada quando w > h. */
 export function paintTile(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, v1: number, v2: number, opt: TileArtOptions = {}): void {
   const horiz = w > h;
   const short = Math.min(w, h);
-  const depth = Math.max(1.5, short * 0.1);
-  const fh = h - depth;
-  const r = short * 0.14;
+  const bw = Math.max(1, short * 0.035);
+  const r = short * 0.12;
 
-  if (opt.shadow) {
-    ctx.save();
-    ctx.shadowColor = 'rgba(0,0,0,.55)';
-    ctx.shadowBlur = short * 0.28;
-    ctx.shadowOffsetX = short * 0.05;
-    ctx.shadowOffsetY = short * 0.12;
-    ctx.fillStyle = '#000';
-    rr(ctx, x + 1, y + depth, w - 2, fh, r);
-    ctx.fill();
-    ctx.restore();
-  }
-
-  // Espessura (lateral da pedra).
-  const side = ctx.createLinearGradient(0, y + depth, 0, y + h);
-  side.addColorStop(0, '#d8caa9');
-  side.addColorStop(1, '#a89573');
-  ctx.fillStyle = side;
-  rr(ctx, x, y + depth, w, fh, r);
+  // Face e borda.
+  ctx.fillStyle = FACE;
+  rr(ctx, x + bw / 2, y + bw / 2, w - bw, h - bw, r);
   ctx.fill();
-
-  // Face.
-  const face = ctx.createLinearGradient(x, y, x + w, y + fh);
-  if (opt.back) {
-    face.addColorStop(0, '#f2e9d6');
-    face.addColorStop(1, '#ddd0b3');
-  } else {
-    face.addColorStop(0, '#fffbf2');
-    face.addColorStop(0.55, '#f4ecdb');
-    face.addColorStop(1, '#e6dac0');
-  }
-  ctx.fillStyle = face;
-  rr(ctx, x, y, w, fh, r);
-  ctx.fill();
-
-  const sheen = ctx.createRadialGradient(x + w * 0.22, y + fh * 0.18, 0, x + w * 0.22, y + fh * 0.18, Math.max(w, fh) * 0.75);
-  sheen.addColorStop(0, 'rgba(255,255,255,.55)');
-  sheen.addColorStop(1, 'rgba(255,255,255,0)');
-  ctx.fillStyle = sheen;
-  rr(ctx, x, y, w, fh, r);
-  ctx.fill();
-
-  // Borda: luz em cima à esquerda, sombra embaixo à direita.
-  const edge = ctx.createLinearGradient(x, y, x + w, y + fh);
-  edge.addColorStop(0, 'rgba(255,255,255,.9)');
-  edge.addColorStop(0.5, 'rgba(255,255,255,.15)');
-  edge.addColorStop(1, 'rgba(110,90,60,.45)');
-  ctx.strokeStyle = edge;
-  ctx.lineWidth = Math.max(1, short * 0.035);
-  rr(ctx, x + 0.5, y + 0.5, w - 1, fh - 1, r);
+  ctx.strokeStyle = EDGE;
+  ctx.lineWidth = bw;
   ctx.stroke();
+  if (opt.back) return;
 
-  if (opt.back) {
-    ctx.fillStyle = 'rgba(120,95,60,.28)';
-    ctx.font = `600 ${Math.round(short * 0.34)}px "Cormorant Garamond", Georgia, serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('L&G', x + w / 2, y + fh / 2);
-    return;
-  }
-
-  // Linha central cavada e pino de latão.
+  // Linha central fina.
+  ctx.strokeStyle = LINE;
+  ctx.lineWidth = Math.max(1, short * 0.022);
   ctx.lineCap = 'round';
-  const lw = Math.max(1, short * 0.035);
-  ctx.lineWidth = lw;
-  ctx.strokeStyle = 'rgba(70,52,32,.6)';
   ctx.beginPath();
-  if (horiz) { ctx.moveTo(x + w / 2, y + fh * 0.14); ctx.lineTo(x + w / 2, y + fh * 0.86); }
-  else { ctx.moveTo(x + w * 0.14, y + fh / 2); ctx.lineTo(x + w * 0.86, y + fh / 2); }
-  ctx.stroke();
-  ctx.strokeStyle = 'rgba(255,255,255,.7)';
-  ctx.beginPath();
-  if (horiz) { ctx.moveTo(x + w / 2 + lw, y + fh * 0.16); ctx.lineTo(x + w / 2 + lw, y + fh * 0.84); }
-  else { ctx.moveTo(x + w * 0.16, y + fh / 2 + lw); ctx.lineTo(x + w * 0.84, y + fh / 2 + lw); }
+  if (horiz) { ctx.moveTo(x + w / 2, y + h * 0.12); ctx.lineTo(x + w / 2, y + h * 0.88); }
+  else { ctx.moveTo(x + w * 0.12, y + h / 2); ctx.lineTo(x + w * 0.88, y + h / 2); }
   ctx.stroke();
 
-  const pr = short * 0.075;
-  const pcx = x + w / 2, pcy = y + fh / 2;
-  const brass = ctx.createRadialGradient(pcx - pr * 0.4, pcy - pr * 0.4, pr * 0.1, pcx, pcy, pr);
-  brass.addColorStop(0, '#fbe7b5');
-  brass.addColorStop(0.6, '#b8904a');
-  brass.addColorStop(1, '#6e5124');
-  ctx.fillStyle = brass;
-  ctx.beginPath();
-  ctx.arc(pcx, pcy, pr, 0, Math.PI * 2);
-  ctx.fill();
-
+  // Pontos.
   if (horiz) {
-    const s = Math.min(w / 2, fh);
-    half(ctx, x, y + (fh - s) / 2, s, v1, true);
-    half(ctx, x + w / 2, y + (fh - s) / 2, s, v2, true);
+    const s = Math.min(w / 2, h);
+    half(ctx, x, y + (h - s) / 2, s, v1, true);
+    half(ctx, x + w / 2, y + (h - s) / 2, s, v2, true);
   } else {
-    const s = Math.min(w, fh / 2);
+    const s = Math.min(w, h / 2);
     half(ctx, x + (w - s) / 2, y, s, v1, false);
-    half(ctx, x + (w - s) / 2, y + fh / 2, s, v2, false);
+    half(ctx, x + (w - s) / 2, y + h / 2, s, v2, false);
   }
+
+  // Pino dourado pequeno.
+  const pr = short * 0.06;
+  const cx = x + w / 2, cy = y + h / 2;
+  const g = ctx.createRadialGradient(cx - pr * 0.35, cy - pr * 0.35, pr * 0.1, cx, cy, pr);
+  g.addColorStop(0, '#f6dc97');
+  g.addColorStop(1, '#a8812f');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(cx, cy, pr, 0, Math.PI * 2);
+  ctx.fill();
 }
 
 const cache = new Map<string, HTMLCanvasElement>();
 
-/** Pedra pronta em cache, com margem para a sombra. Retorna a imagem e a margem em pixels. */
-export function tileImage(v1: number, v2: number, wPx: number, hPx: number, shadow = true): { img: HTMLCanvasElement; pad: number } {
+/** Pedra pronta em cache. Retorna a imagem e a margem em pixels (zero: sem sombra). */
+export function tileImage(v1: number, v2: number, wPx: number, hPx: number, _shadow = false): { img: HTMLCanvasElement; pad: number } {
   const w = Math.max(4, Math.round(wPx));
   const h = Math.max(4, Math.round(hPx));
-  const pad = shadow ? Math.ceil(Math.min(w, h) * 0.45) : 0;
-  const key = `${v1}|${v2}|${w}x${h}|${shadow ? 1 : 0}`;
+  const key = `${v1}|${v2}|${w}x${h}`;
   let img = cache.get(key);
   if (!img) {
     if (cache.size > 400) cache.clear();
     img = document.createElement('canvas');
-    img.width = w + pad * 2;
-    img.height = h + pad * 2;
-    paintTile(img.getContext('2d')!, pad, pad, w, h, v1, v2, { shadow });
+    img.width = w;
+    img.height = h;
+    paintTile(img.getContext('2d')!, 0, 0, w, h, v1, v2);
     cache.set(key, img);
   }
-  return { img, pad };
+  return { img, pad: 0 };
 }
 
 /** Textura de feltro (ruído fino) e de madeira, geradas no aparelho. */
