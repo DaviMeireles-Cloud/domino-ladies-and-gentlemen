@@ -33,9 +33,14 @@
     { name: 'TURN freestun.net', cfg: { urls: 'turn:freestun.net:3478', username: 'free', credential: 'free' }, want: 'relay' },
   ];
   const brokers = [
-    { name: 'Retransmissor EMQX', url: 'wss://broker.emqx.io:8084/mqtt' },
-    { name: 'Retransmissor HiveMQ', url: 'wss://broker.hivemq.com:8884/mqtt' },
+    { name: 'Retransmissor Eclipse :443', url: 'wss://mqtt.eclipseprojects.io/mqtt' },
+    { name: 'Retransmissor shiftr :443', url: 'wss://public.cloud.shiftr.io', user: 'public', pass: 'public' },
+    { name: 'Retransmissor TBMQ :443', url: 'wss://demo.tbmq.io/mqtt', user: 'demo' },
+    { name: 'Retransmissor Mosquitto :443', url: 'wss://test.mosquitto.org/' },
+    { name: 'Retransmissor EMQX :8084', url: 'wss://broker.emqx.io:8084/mqtt' },
+    { name: 'Retransmissor HiveMQ :8884', url: 'wss://broker.hivemq.com:8884/mqtt' },
   ];
+  const s16 = (t) => [t.length >> 8, t.length & 255, ...new TextEncoder().encode(t)];
   function probeBroker(b) {
     return new Promise((resolve) => {
       let ws; const t0 = performance.now();
@@ -45,7 +50,8 @@
       ws.binaryType = 'arraybuffer';
       ws.onopen = () => {
         const id = 'lgdiag' + Math.random().toString(16).slice(2, 10);
-        const body = [0, 4, 77, 81, 84, 84, 4, 2, 0, 30, 0, id.length, ...[...id].map((c) => c.charCodeAt(0))];
+        const flags = 2 | (b.user ? 0x80 : 0) | (b.pass ? 0x40 : 0);
+        const body = [0, 4, 77, 81, 84, 84, 4, flags, 0, 30, ...s16(id), ...(b.user ? s16(b.user) : []), ...(b.pass ? s16(b.pass) : [])];
         ws.send(new Uint8Array([0x10, body.length, ...body]));
       };
       ws.onmessage = (e) => { const a = new Uint8Array(e.data); clearTimeout(timer); end(a[0] === 0x20 && a[3] === 0, 'recusou'); };
