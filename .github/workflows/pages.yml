@@ -23,7 +23,7 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build -w @domino/mesa
-      - run: mkdir -p site && cp apps/mesa/dist/index.html site/index.html && touch site/.nojekyll
+      - run: mkdir -p site && cp apps/mesa/dist/index.html site/index.html && cp apps/mesa/diag.html site/diag.html && touch site/.nojekyll
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

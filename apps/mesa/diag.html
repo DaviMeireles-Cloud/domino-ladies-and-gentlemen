@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dominó · Teste de conexão</title>
+<style>
+  body { margin: 0; padding: 20px; background: #140d08; color: #f4ead8; font: 15px/1.45 system-ui, sans-serif; }
+  h1 { font: 600 24px/1.2 Georgia, serif; margin: 0 0 6px; }
+  p { color: #b8aa94; margin: 0 0 14px; }
+  button { min-height: 48px; padding: 0 18px; border-radius: 12px; border: 0; background: #d9b46a; color: #26180a; font-weight: 700; font-size: 15px; }
+  table { width: 100%; border-collapse: collapse; margin-top: 16px; font-size: 13px; }
+  td, th { text-align: left; padding: 8px 6px; border-bottom: 1px solid rgba(244,234,216,.12); }
+  .ok { color: #8fe0a5; font-weight: 700; } .no { color: #f3a08f; font-weight: 700; } .wait { color: #b8aa94; }
+  pre { white-space: pre-wrap; font-size: 12px; color: #b8aa94; }
+</style>
+</head>
+<body>
+<h1>Teste de conexão entre celulares</h1>
+<p>Verifica, a partir deste aparelho, quais servidores de apoio (STUN e TURN) respondem. Sem um TURN funcionando, celulares em redes diferentes (4G/5G e Wi-Fi) podem não se conectar.</p>
+<button id="go">Testar agora</button>
+<table><thead><tr><th>Servidor</th><th>Resultado</th></tr></thead><tbody id="out"></tbody></table>
+<pre id="raw"></pre>
+<script>
+{
+  const servers = [
+    { name: 'STUN Google', cfg: { urls: 'stun:stun.l.google.com:19302' }, want: 'srflx' },
+    { name: 'STUN Cloudflare', cfg: { urls: 'stun:stun.cloudflare.com:3478' }, want: 'srflx' },
+    { name: 'TURN PeerJS (EU)', cfg: { urls: 'turn:eu-0.turn.peerjs.com:3478', username: 'peerjs', credential: 'peerjsp' }, want: 'relay' },
+    { name: 'TURN PeerJS (US)', cfg: { urls: 'turn:us-0.turn.peerjs.com:3478', username: 'peerjs', credential: 'peerjsp' }, want: 'relay' },
+    { name: 'TURN OpenRelay :80', cfg: { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' }, want: 'relay' },
+    { name: 'TURN OpenRelay :443 TCP', cfg: { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }, want: 'relay' },
+    { name: 'TURN freestun.net', cfg: { urls: 'turn:freestun.net:3478', username: 'free', credential: 'free' }, want: 'relay' },
+  ];
+  const out = document.getElementById('out');
+  const raw = document.getElementById('raw');
+  async function probe(s) {
+    const pc = new RTCPeerConnection({ iceServers: [s.cfg], iceTransportPolicy: s.want === 'relay' ? 'relay' : 'all' });
+    const found = new Set();
+    pc.onicecandidate = (e) => { if (e.candidate && e.candidate.candidate) { const m = / typ (\w+)/.exec(e.candidate.candidate); if (m) found.add(m[1]); } };
+    pc.createDataChannel('t');
+    await pc.setLocalDescription(await pc.createOffer());
+    await new Promise((r) => setTimeout(r, 7000));
+    pc.close();
+    return found;
+  }
+  document.getElementById('go').addEventListener('click', async () => {
+    out.innerHTML = servers.map((s, i) => `<tr><td>${s.name}</td><td id="r${i}" class="wait">testando…</td></tr>`).join('');
+    const res = await Promise.all(servers.map(probe));
+    const lines = [];
+    res.forEach((found, i) => {
+      const s = servers[i];
+      const ok = found.has(s.want);
+      const td = document.getElementById('r' + i);
+      td.className = ok ? 'ok' : 'no';
+      td.textContent = ok ? `funciona (${s.want})` : `não respondeu${found.size ? ' (' + [...found].join(', ') + ')' : ''}`;
+      lines.push(`${s.name}: ${ok ? 'OK' : 'FALHOU'} [${[...found].join(',')}]`);
+    });
+    raw.textContent = lines.join('\n');
+    window.__diag = lines;
+  });
+}
+</script>
+</body>
+</html>
