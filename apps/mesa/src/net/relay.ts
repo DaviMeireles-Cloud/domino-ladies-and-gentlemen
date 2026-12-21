@@ -14,11 +14,22 @@
  */
 import { MiniMqtt } from './mqtt';
 
-/** Brokers públicos gratuitos, em ordem de preferência. `?broker=ws://…` força um (testes). */
-export function brokerList(): string[] {
+export interface Broker { url: string; user?: string; pass?: string }
+
+/**
+ * Brokers públicos gratuitos, em ordem de preferência. Os dois primeiros usam a porta 443
+ * (a mesma de qualquer site), que passa até em Wi-Fi de empresa e hotel. Usuário/senha são
+ * os públicos, divulgados pelo próprio serviço — não são credenciais nossas.
+ * `?broker=ws://…` força um broker (testes locais).
+ */
+export function brokerList(): Broker[] {
   const forced = new URLSearchParams(location.search).get('broker');
-  if (forced) return [forced];
-  return ['wss://broker.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt'];
+  if (forced) return [{ url: forced }];
+  return [
+    { url: 'wss://public.cloud.shiftr.io', user: 'public', pass: 'public' },
+    { url: 'wss://demo.tbmq.io/mqtt', user: 'demo' },
+    { url: 'wss://broker.emqx.io:8084/mqtt' },
+  ];
 }
 
 const MAX_PAYLOAD = 256 * 1024;
@@ -105,16 +116,16 @@ export class RelayHost {
   start(): void {
     if (typeof crypto === 'undefined' || !crypto.subtle) return; // sem HTTPS: só WebRTC
     this.keys = newKeyPair();
-    for (const url of brokerList()) this.run(url, 0);
+    for (const b of brokerList()) this.run(b, 0);
   }
 
-  private async run(url: string, tries: number): Promise<void> {
+  private async run(b: Broker, tries: number): Promise<void> {
     if (this.stopped) return;
-    const c = new MiniMqtt(url);
+    const c = new MiniMqtt(b.url, b.user, b.pass);
     c.onMessage = (topic, payload) => { if (topic === topicBase(this.code) + 'h') void this.inbound(c, payload); };
     c.onClose = () => {
       this.clients = this.clients.filter((x) => x !== c);
-      if (!this.stopped) setTimeout(() => this.run(url, 0), 2000);
+      if (!this.stopped) setTimeout(() => this.run(b, 0), 2000);
     };
     try {
       await c.connect();
@@ -124,7 +135,7 @@ export class RelayHost {
     } catch {
       c.onClose = () => {};
       c.close();
-      if (!this.stopped) setTimeout(() => this.run(url, tries + 1), Math.min(3000 + tries * 2000, 20000));
+      if (!this.stopped) setTimeout(() => this.run(b, tries + 1), Math.min(3000 + tries * 2000, 20000));
     }
   }
 
@@ -211,9 +222,9 @@ export function openRelayLink(code: string): RelayLink {
 
   void (async () => {
     const mine = await newKeyPair();
-    for (const url of brokerList()) {
+    for (const b of brokerList()) {
       if (cancelled) return;
-      const c = new MiniMqtt(url);
+      const c = new MiniMqtt(b.url, b.user, b.pass);
       client = c;
       let key: CryptoKey | null = null;
       let inN = 0;

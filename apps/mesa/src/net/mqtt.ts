@@ -50,7 +50,7 @@ export class MiniMqtt {
   onMessage: (topic: string, payload: string) => void = () => {};
   onClose: () => void = () => {};
 
-  constructor(readonly url: string) {}
+  constructor(readonly url: string, private user?: string, private pass?: string) {}
 
   connect(timeoutMs = 6000): Promise<void> {
     return new Promise<void>((resolve, reject) => {
@@ -63,9 +63,11 @@ export class MiniMqtt {
       ws.binaryType = 'arraybuffer';
       ws.onopen = () => {
         const id = 'lgd' + Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('');
-        // "MQTT", nível 4, sessão limpa, keep-alive 30 s.
-        const vh = new Uint8Array([0, 4, 77, 81, 84, 84, 4, 2, 0, 30]);
-        ws.send(packet(0x10, vh, str(id)));
+        // "MQTT", nível 4, sessão limpa, keep-alive 30 s (+ usuário/senha públicos do broker, se houver).
+        const flags = 2 | (this.user ? 0x80 : 0) | (this.pass ? 0x40 : 0);
+        const vh = new Uint8Array([0, 4, 77, 81, 84, 84, 4, flags, 0, 30]);
+        const extra = [...(this.user ? [str(this.user)] : []), ...(this.pass ? [str(this.pass)] : [])];
+        ws.send(packet(0x10, vh, str(id), ...extra));
       };
       ws.onmessage = (e) => {
         const data = new Uint8Array(e.data as ArrayBuffer);
