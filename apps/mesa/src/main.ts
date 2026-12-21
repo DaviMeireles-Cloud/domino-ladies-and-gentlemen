@@ -722,6 +722,7 @@ const FATAL: Record<string, string> = {
   'sala-cheia': 'Essa sala já está cheia.',
   'partida-em-andamento': 'Essa partida já começou sem você.',
   'anfitriao-sumiu': 'O anfitrião saiu ou ficou sem internet.',
+  'sem-conexao': 'Não consegui ligar ao aparelho de quem criou a sala. Confira se os dois estão com internet e se a tela de quem criou está aberta, e tente de novo.',
   versao: 'Essa sala usa outra versão do jogo. Atualize a página.',
   'sem-peerjs': 'Não deu para conectar entre celulares por aqui. Abra pelo endereço do site ou jogue sozinho contra robôs.',
 };

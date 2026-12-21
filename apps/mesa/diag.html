@@ -17,7 +17,7 @@
 </head>
 <body>
 <h1>Teste de conexão entre celulares</h1>
-<p>Verifica, a partir deste aparelho, quais servidores de apoio (STUN e TURN) respondem. Sem um TURN funcionando, celulares em redes diferentes (4G/5G e Wi-Fi) podem não se conectar.</p>
+<p>Verifica, a partir deste aparelho, quais caminhos de conexão funcionam. Basta um retransmissor funcionar para o jogo online funcionar — mesmo quando STUN e TURN falham.</p>
 <button id="go">Testar agora</button>
 <table><thead><tr><th>Servidor</th><th>Resultado</th></tr></thead><tbody id="out"></tbody></table>
 <pre id="raw"></pre>
@@ -32,6 +32,26 @@
     { name: 'TURN OpenRelay :443 TCP', cfg: { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }, want: 'relay' },
     { name: 'TURN freestun.net', cfg: { urls: 'turn:freestun.net:3478', username: 'free', credential: 'free' }, want: 'relay' },
   ];
+  const brokers = [
+    { name: 'Retransmissor EMQX', url: 'wss://broker.emqx.io:8084/mqtt' },
+    { name: 'Retransmissor HiveMQ', url: 'wss://broker.hivemq.com:8884/mqtt' },
+  ];
+  function probeBroker(b) {
+    return new Promise((resolve) => {
+      let ws; const t0 = performance.now();
+      const end = (ok, why) => { try { ws.close(); } catch {} resolve({ ok, why, ms: Math.round(performance.now() - t0) }); };
+      const timer = setTimeout(() => end(false, 'sem resposta'), 7000);
+      try { ws = new WebSocket(b.url, ['mqtt']); } catch { clearTimeout(timer); resolve({ ok: false, why: 'bloqueado' }); return; }
+      ws.binaryType = 'arraybuffer';
+      ws.onopen = () => {
+        const id = 'lgdiag' + Math.random().toString(16).slice(2, 10);
+        const body = [0, 4, 77, 81, 84, 84, 4, 2, 0, 30, 0, id.length, ...[...id].map((c) => c.charCodeAt(0))];
+        ws.send(new Uint8Array([0x10, body.length, ...body]));
+      };
+      ws.onmessage = (e) => { const a = new Uint8Array(e.data); clearTimeout(timer); end(a[0] === 0x20 && a[3] === 0, 'recusou'); };
+      ws.onerror = () => { clearTimeout(timer); end(false, 'bloqueado'); };
+    });
+  }
   const out = document.getElementById('out');
   const raw = document.getElementById('raw');
   async function probe(s) {
@@ -45,7 +65,9 @@
     return found;
   }
   document.getElementById('go').addEventListener('click', async () => {
-    out.innerHTML = servers.map((s, i) => `<tr><td>${s.name}</td><td id="r${i}" class="wait">testando…</td></tr>`).join('');
+    out.innerHTML = servers.map((s, i) => `<tr><td>${s.name}</td><td id="r${i}" class="wait">testando…</td></tr>`).join('')
+      + brokers.map((b, i) => `<tr><td>${b.name}</td><td id="b${i}" class="wait">testando…</td></tr>`).join('');
+    const bres = brokers.map(probeBroker);
     const res = await Promise.all(servers.map(probe));
     const lines = [];
     res.forEach((found, i) => {
@@ -55,6 +77,12 @@
       td.className = ok ? 'ok' : 'no';
       td.textContent = ok ? `funciona (${s.want})` : `não respondeu${found.size ? ' (' + [...found].join(', ') + ')' : ''}`;
       lines.push(`${s.name}: ${ok ? 'OK' : 'FALHOU'} [${[...found].join(',')}]`);
+    });
+    (await Promise.all(bres)).forEach((r, i) => {
+      const td = document.getElementById('b' + i);
+      td.className = r.ok ? 'ok' : 'no';
+      td.textContent = r.ok ? `funciona (${r.ms} ms)` : `não respondeu (${r.why})`;
+      lines.push(`${brokers[i].name}: ${r.ok ? 'OK ' + r.ms + 'ms' : 'FALHOU ' + r.why}`);
     });
     raw.textContent = lines.join('\n');
     window.__diag = lines;

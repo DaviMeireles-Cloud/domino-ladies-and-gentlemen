@@ -4,7 +4,7 @@ import puppeteer from 'puppeteer-core';
 import { readFileSync } from 'node:fs';
 
 const BASE = 'http://127.0.0.1:8766/index.html';
-const SRV = 'servidor=127.0.0.1:9000';
+const SRV = 'servidor=127.0.0.1:9000' + (process.env.EXTRA ? '&' + process.env.EXTRA : '');
 const PEERJS = readFileSync('' + new URL('../../../../node_modules/peerjs/dist/peerjs.min.js', import.meta.url).pathname + '', 'utf8');
 const scenario = process.argv[2] ?? 'full';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));

@@ -6,6 +6,7 @@
  * os dados passam direto entre os celulares (WebRTC), sem servidor nosso no meio.
  */
 import { PEER_PREFIX, PROTOCOL, type GuestMessage, type HostMessage } from './protocol';
+import { openRelayLink, RelayHost } from './relay';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 declare const Peer: any;
@@ -18,7 +19,19 @@ export function peerAvailable(): boolean {
 /** Opções do PeerJS. `?servidor=host:porta` aponta para um PeerServer próprio (usado nos testes). */
 function peerOptions(token?: string): Record<string, unknown> {
   const q = new URLSearchParams(location.search).get('servidor');
-  const base: Record<string, unknown> = { debug: 0 };
+  const base: Record<string, unknown> = {
+    debug: 0,
+    // Vários STUN (descobrem o endereço público) + TURN gratuito do PeerJS. Se mesmo assim a
+    // ligação direta não abrir, o convidado cai no retransmissor (relay.ts).
+    config: {
+      iceServers: [
+        { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
+        { urls: 'stun:stun.cloudflare.com:3478' },
+        { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' },
+      ],
+      sdpSemantics: 'unified-plan',
+    },
+  };
   // Mesmo token = o servidor de sinalização devolve o mesmo código ao anfitrião que recarregou.
   if (token) base.token = token;
   if (q) {
@@ -45,6 +58,7 @@ export class HostNet {
   private peer: any;
   private lastSeen = new Map<DataConnection, number>();
   private pingTimer = 0;
+  private relay: RelayHost | null = null;
 
   constructor(private code: string, private h: HostHandlers, private token?: string) {
     // Ao fechar ou recarregar a página, libera o código no servidor de sinalização.
@@ -74,6 +88,9 @@ export class HostNet {
       });
     }).then(() => {
       this.pingTimer = window.setInterval(() => this.heartbeat(), PING_EVERY);
+      // Plano B: quem não conseguir a ligação direta entra pelo retransmissor.
+      this.relay = new RelayHost(this.code, (link) => this.accept(link));
+      this.relay.start();
     });
   }
 
@@ -120,6 +137,7 @@ export class HostNet {
 
   destroy(): void {
     clearInterval(this.pingTimer);
+    this.relay?.stop();
     try { this.peer?.destroy(); } catch { /* nada */ }
   }
 }
@@ -134,15 +152,28 @@ export interface GuestHandlers {
   onFatal(reason: string): void;
 }
 
+/** Quanto esperar a ligação direta antes de tentar também o retransmissor. */
+const RELAY_AFTER = 5000;
+/** Tempo máximo de uma tentativa (direta + retransmissor) antes de recomeçar. */
+const ATTEMPT_LIMIT = 25000;
+
 export class GuestNet {
   private peer: any = null;
-  private conn: DataConnection = null;
+  private link: DataConnection = null;
+  private pending = new Set<DataConnection>();
   private lastSeen = 0;
   private watch = 0;
   private retryTimer = 0;
+  private relayTimer = 0;
+  private limitTimer = 0;
   private attempts = 0;
+  private cycle = 0;
   private stopped = false;
   private everConnected = false;
+  private roomMissing = 0;
+  /** Depois que o retransmissor funcionou uma vez, as reconexões vão direto por ele. */
+  private relayFirst = new URLSearchParams(location.search).get('rede') === 'retransmissor';
+  via: 'direta' | 'retransmissor' | '' = '';
 
   constructor(private code: string, private jogadorId: string, private nome: string, private h: GuestHandlers) {}
 
@@ -150,9 +181,11 @@ export class GuestNet {
     this.stopped = false;
     this.connect();
     this.watch = window.setInterval(() => {
-      if (this.conn && this.conn.open && Date.now() - this.lastSeen > LOST_AFTER) {
+      if (this.link && this.link.open && Date.now() - this.lastSeen > LOST_AFTER) {
         this.h.onStatus('Sem resposta do anfitrião, reconectando…', false);
-        try { this.conn.close(); } catch { /* nada */ }
+        const l = this.link;
+        this.link = null;
+        try { l.close(); } catch { /* nada */ }
         this.retry();
       }
     }, 2000);
@@ -160,61 +193,107 @@ export class GuestNet {
 
   private connect(): void {
     if (this.stopped) return;
+    const cyc = ++this.cycle;
     this.h.onStatus(this.everConnected ? 'Reconectando…' : 'Conectando à sala…', false);
+    if (!this.relayFirst) this.tryDirect(cyc);
+    this.relayTimer = window.setTimeout(() => {
+      if (cyc !== this.cycle || this.link || this.stopped) return;
+      if (!this.relayFirst) this.h.onStatus('Ligação direta demorando, tentando outro caminho…', false);
+      this.attach(openRelayLink(this.code), 'retransmissor', cyc);
+    }, this.relayFirst ? 0 : RELAY_AFTER);
+    // A ligação direta pode ficar muda para sempre (sem abrir nem dar erro): recomeça.
+    this.limitTimer = window.setTimeout(() => { if (cyc === this.cycle && !this.link) this.retry(); }, ATTEMPT_LIMIT);
+  }
+
+  private tryDirect(cyc: number): void {
     const go = (): void => {
-      const conn = this.peer.connect(PEER_PREFIX + this.code, { reliable: true, serialization: 'json' });
-      this.conn = conn;
-      conn.on('open', () => {
-        this.attempts = 0;
-        this.everConnected = true;
-        this.lastSeen = Date.now();
-        conn.send({ t: 'ola', v: PROTOCOL, jogadorId: this.jogadorId, nome: this.nome } satisfies GuestMessage);
-      });
-      conn.on('data', (raw: unknown) => {
-        this.lastSeen = Date.now();
-        const m = raw as HostMessage;
-        if (!m || typeof m !== 'object') return;
-        if (m.t === 'ping') { this.send({ t: 'pong', at: m.at }); return; }
-        if (m.t === 'bemvindo') this.h.onStatus('Conectado', true);
-        this.h.onMessage(m);
-      });
-      conn.on('close', () => { if (this.conn === conn) this.retry(); });
-      conn.on('error', () => { if (this.conn === conn) this.retry(); });
+      if (cyc !== this.cycle || this.link || this.stopped) return;
+      this.attach(this.peer.connect(PEER_PREFIX + this.code, { reliable: true, serialization: 'json' }), 'direta', cyc);
     };
     if (this.peer && !this.peer.destroyed && this.peer.open) { go(); return; }
     try { this.peer?.destroy(); } catch { /* nada */ }
-    this.peer = new Peer(peerOptions());
-    this.peer.on('open', go);
-    this.peer.on('disconnected', () => { try { if (!this.peer.destroyed) this.peer.reconnect(); } catch { /* nada */ } });
-    this.peer.on('error', (e: any) => {
-      if (e?.type === 'peer-unavailable') {
-        if (!this.everConnected && this.attempts >= 2) { this.h.onFatal('sala-nao-encontrada'); this.stop(); return; }
-      }
-      this.retry();
+    let peer: any;
+    try { peer = new Peer(peerOptions()); } catch { return; }
+    this.peer = peer;
+    peer.on('open', go);
+    peer.on('disconnected', () => { try { if (!peer.destroyed) peer.reconnect(); } catch { /* nada */ } });
+    peer.on('error', (e: any) => {
+      // Código que não existe no servidor de sinalização: ninguém criou essa sala.
+      if (e?.type !== 'peer-unavailable' || this.everConnected || this.link || this.stopped) return;
+      this.roomMissing++;
+      if (this.roomMissing >= 2) { this.h.onFatal('sala-nao-encontrada'); this.stop(); return; }
+      window.setTimeout(() => { if (!this.link && !this.stopped) this.tryDirect(this.cycle); }, 1500);
     });
+  }
+
+  private attach(conn: DataConnection, via: 'direta' | 'retransmissor', cyc: number): void {
+    this.pending.add(conn);
+    conn.on('open', () => {
+      this.pending.delete(conn);
+      if (this.stopped || cyc !== this.cycle || this.link) { try { conn.close(); } catch { /* nada */ } return; }
+      this.link = conn;
+      this.via = via;
+      if (via === 'retransmissor') this.relayFirst = true;
+      clearTimeout(this.relayTimer);
+      clearTimeout(this.limitTimer);
+      for (const p of this.pending) { try { p.close(); } catch { /* nada */ } }
+      this.pending.clear();
+      this.attempts = 0;
+      this.roomMissing = 0;
+      this.everConnected = true;
+      this.lastSeen = Date.now();
+      conn.send({ t: 'ola', v: PROTOCOL, jogadorId: this.jogadorId, nome: this.nome } satisfies GuestMessage);
+    });
+    conn.on('data', (raw: unknown) => {
+      if (this.link !== conn) return;
+      this.lastSeen = Date.now();
+      const m = raw as HostMessage;
+      if (!m || typeof m !== 'object') return;
+      if (m.t === 'ping') { this.send({ t: 'pong', at: m.at }); return; }
+      if (m.t === 'bemvindo') this.h.onStatus(via === 'direta' ? 'Conectado' : 'Conectado (via retransmissor)', true);
+      this.h.onMessage(m);
+    });
+    const gone = (): void => {
+      this.pending.delete(conn);
+      if (this.link === conn) { this.link = null; this.retry(); return; }
+      // Todas as tentativas deste ciclo falharam e o retransmissor já foi tentado: recomeça já.
+      if (cyc === this.cycle && !this.link && this.pending.size === 0 && via === 'retransmissor') this.retry();
+    };
+    conn.on('close', gone);
+    conn.on('error', gone);
   }
 
   private retry(): void {
     if (this.stopped) return;
     clearTimeout(this.retryTimer);
+    clearTimeout(this.relayTimer);
+    clearTimeout(this.limitTimer);
+    this.cycle++;
+    for (const p of this.pending) { try { p.close(); } catch { /* nada */ } }
+    this.pending.clear();
     this.attempts++;
-    // Anfitrião pode estar recarregando a página: insiste por ~2 minutos.
-    if (this.attempts > 45) { this.h.onFatal('anfitriao-sumiu'); this.stop(); return; }
+    if (!this.everConnected && this.attempts > 3) { this.h.onFatal('sem-conexao'); this.stop(); return; }
+    // Anfitrião pode estar recarregando a página: insiste por alguns minutos.
+    if (this.attempts > 12) { this.h.onFatal('anfitriao-sumiu'); this.stop(); return; }
     this.h.onStatus('Reconectando…', false);
-    this.retryTimer = window.setTimeout(() => this.connect(), Math.min(1000 + this.attempts * 400, 3500));
+    this.retryTimer = window.setTimeout(() => this.connect(), Math.min(800 + this.attempts * 500, 4000));
   }
 
   send(m: GuestMessage): void {
-    try { if (this.conn?.open) this.conn.send(m); } catch { /* reconecta sozinho */ }
+    try { if (this.link?.open) this.link.send(m); } catch { /* reconecta sozinho */ }
   }
 
-  get connected(): boolean { return !!this.conn?.open; }
+  get connected(): boolean { return !!this.link?.open; }
 
   stop(): void {
     this.stopped = true;
     clearInterval(this.watch);
     clearTimeout(this.retryTimer);
-    try { this.conn?.close(); } catch { /* nada */ }
+    clearTimeout(this.relayTimer);
+    clearTimeout(this.limitTimer);
+    for (const p of this.pending) { try { p.close(); } catch { /* nada */ } }
+    this.pending.clear();
+    try { this.link?.close(); } catch { /* nada */ }
     try { this.peer?.destroy(); } catch { /* nada */ }
   }
 }
