@@ -22,10 +22,13 @@ export interface Session {
   nome: string;
 }
 
-const K_SESSION = 'lg-domino-sessao';
-const K_PLAYER = 'lg-domino-jogador';
-const K_HOST = 'lg-domino-anfitriao';
-const K_TOKEN = 'lg-domino-token';
+// `?perfil=x` separa o armazenamento (testes com duas abas no mesmo navegador).
+const PERFIL = (() => { try { return (new URLSearchParams(location.search).get('perfil') ?? '').replace(/[^a-z0-9]/gi, '').slice(0, 12); } catch { return ''; } })();
+const k = (name: string): string => (PERFIL ? `${name}:${PERFIL}` : name);
+const K_SESSION = k('lg-domino-sessao');
+const K_PLAYER = k('lg-domino-jogador');
+const K_HOST = k('lg-domino-anfitriao');
+const K_TOKEN = k('lg-domino-token');
 
 function store(): Storage | null { try { return window.localStorage; } catch { return null; } }
 export function loadSession(): Session | null {
