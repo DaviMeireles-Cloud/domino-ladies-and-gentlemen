@@ -10,10 +10,10 @@
 import { armEnd, parseTileId, tablePoints, tileId } from '@domino/rules';
 import type { Arm, GameEvent, Tile } from '@domino/rules';
 import { bounds, layoutBoard, openingRect, targetRect, type Layout, type Rect } from './layout';
-import { feltNoise, paintTile, tileImage, woodGrain } from './tile-art';
+import { feltNoise, paintBack, paintTile, tileImage, woodGrain } from './tile-art';
 import { cleanCode, cleanName, type ClientAction, type NetView, type SeatPublic } from './net/protocol';
 import { loadSession, Room } from './net/room';
-import { playClack, playDeal, playError, playKnock, playPoints, playRooster, playTick, playTimerTick, playYourTurn, setSound, soundOn, unlockOnFirstTouch } from './sounds';
+import { playClack, playDeal, playError, playKnock, playPoints, playRooster, playShuffle, playTick, playTimerTick, playYourTurn, setSound, soundOn, unlockOnFirstTouch } from './sounds';
 
 const $ = <T extends HTMLElement>(s: string): T => document.querySelector(s) as T;
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -156,22 +156,26 @@ function drawBoard(): void {
   for (const t of targets) {
     const p = toPx(t.rect);
     bctx.save();
-    bctx.fillStyle = 'rgba(226,190,120,.16)';
-    bctx.strokeStyle = 'rgba(236,204,140,.95)';
-    bctx.setLineDash([5, 4]);
-    bctx.lineWidth = 1.6;
+    // Traço fino contínuo (sem pontilhado) e o texto no mesmo sentido da pedra, dentro da área.
+    bctx.fillStyle = 'rgba(226,190,120,.14)';
+    bctx.strokeStyle = 'rgba(240,212,154,.95)';
+    bctx.lineWidth = 1;
     bctx.beginPath();
-    bctx.roundRect(p.x, p.y, p.w, p.h, viewport.s * 0.16);
+    bctx.roundRect(p.x + 0.5, p.y + 0.5, p.w - 1, p.h - 1, viewport.s * 0.14);
     bctx.fill();
     bctx.stroke();
+    const vertical = p.h > p.w;
+    const room = vertical ? p.h : p.w;
     bctx.fillStyle = '#f3dca6';
-    bctx.font = `600 ${Math.max(10, Math.min(13, viewport.s * 0.42))}px Inter, system-ui, sans-serif`;
+    bctx.font = `600 ${Math.max(9, Math.min(13, viewport.s * 0.4, room / 4.2))}px Inter, system-ui, sans-serif`;
     bctx.textAlign = 'center';
     bctx.textBaseline = 'middle';
-    bctx.fillText('ponta', p.x + p.w / 2, p.y + p.h / 2);
+    bctx.translate(p.x + p.w / 2, p.y + p.h / 2);
+    if (vertical) bctx.rotate(-Math.PI / 2);
+    bctx.fillText('ponta', 0, 0);
     bctx.restore();
   }
-  if (view && !view.hand.board && !targets.length && view.hand.phase === 'playing') {
+  if (view && !view.hand.board && !targets.length && view.hand.phase === 'playing' && !shuffling) {
     bctx.fillStyle = 'rgba(244,234,216,.55)';
     bctx.font = '500 14px Inter, system-ui, sans-serif';
     bctx.textAlign = 'center';
@@ -213,8 +217,13 @@ function orderedHand(): Tile[] {
   return handOrder.map(parseTileId).filter((t): t is Tile => !!t);
 }
 
+let pressing = false;
+let trayPending = false;
+
 function renderTray(): void {
-  if (sorting) return; // não redesenha no meio de um arraste
+  // Não redesenha no meio de um toque ou arraste (era o que dava a "travadinha" ao segurar).
+  if (sorting || pressing) { trayPending = true; return; }
+  trayPending = false;
   const hand = orderedHand();
   const { w, h } = tileSize();
   tray.replaceChildren();
@@ -289,7 +298,7 @@ function restartClock(): void {
 let lastTick = -1;
 function updateClock(): void {
   const pill = $('#turnPill');
-  if (!view || turnEndsAt === null || view.hand.phase !== 'playing' || view.status !== 'playing') {
+  if (!view || turnEndsAt === null || view.hand.phase !== 'playing' || view.status !== 'playing' || shuffling) {
     pill.hidden = true;
     return;
   }
@@ -471,6 +480,79 @@ async function flyTile(seat: number, rect: Rect, from: DOMRect | null): Promise<
   });
 }
 
+/**
+ * Mexida no começo de cada mão (como na mesa de verdade): as 28 pedras viradas para baixo
+ * se misturam no meio da mesa e depois vão para cada jogador.
+ */
+let shuffling = false;
+async function shuffleAndDeal(): Promise<void> {
+  shuffling = true;
+  updateClock();
+  drawBoard();
+  const br = board.getBoundingClientRect();
+  const cx = br.left + br.width / 2, cy = br.top + br.height / 2;
+  const tw = Math.max(16, Math.min(26, br.width / 15)), th = tw * 2;
+  const back = document.createElement('canvas');
+  back.width = Math.round(tw * DPR);
+  back.height = Math.round(th * DPR);
+  paintBack(back.getContext('2d')!, 0, 0, back.width, back.height);
+  const R = Math.min(br.width, br.height) * 0.28;
+  const tiles = Array.from({ length: 28 }, (_, i) => ({
+    a0: Math.random() * Math.PI * 2,
+    r0: R * (0.25 + Math.random() * 0.75),
+    w: (Math.random() < 0.5 ? -1 : 1) * (1.6 + Math.random() * 2.2),
+    rot0: Math.random() * Math.PI * 2,
+    spin: (Math.random() - 0.5) * 6,
+    seat: i % 4,
+  }));
+  // Destino de cada pedra: o cartão de cada jogador e a sua bandeja.
+  const dest = [0, 1, 2, 3].map((seat) => {
+    if (seat === me()) { const r = tray.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; }
+    const r = chipsEl.querySelector(`.pos-${pos(seat)} .av`)?.getBoundingClientRect() ?? br;
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  const MIX = 1500, DEAL = 750;
+  toast('Embaralhando as pedras…');
+  playShuffle(MIX / 1000);
+  const t0 = performance.now();
+  await new Promise<void>((done) => {
+    const frame = (now: number): void => {
+      const t = now - t0;
+      fctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+      fctx.clearRect(0, 0, innerWidth, innerHeight);
+      tiles.forEach((p, i) => {
+        let x: number, y: number, rot: number, sc = 1;
+        const k = Math.min(1, t / MIX);
+        const ang = p.a0 + p.w * k * 2.4;
+        const rr = p.r0 * (0.7 + 0.3 * Math.sin(k * 9 + i));
+        const mx = cx + Math.cos(ang) * rr, my = cy + Math.sin(ang) * rr * 0.8;
+        rot = p.rot0 + p.spin * k;
+        if (t <= MIX) { x = mx; y = my; }
+        else {
+          // Distribuição: cada pedra voa para o seu jogador, com um pequeno atraso entre elas.
+          const d = dest[p.seat]!;
+          const kk = Math.max(0, Math.min(1, (t - MIX - (i % 7) * 40) / (DEAL - 7 * 40)));
+          const e = 1 - Math.pow(1 - kk, 3);
+          x = mx + (d.x - mx) * e; y = my + (d.y - my) * e;
+          rot = rot * (1 - e);
+          sc = 1 - 0.45 * e;
+        }
+        fctx.save();
+        fctx.translate(x, y);
+        fctx.rotate(rot);
+        fctx.scale(sc, sc);
+        fctx.drawImage(back, -tw / 2, -th / 2, tw, th);
+        fctx.restore();
+      });
+      if (t < MIX + DEAL) requestAnimationFrame(frame);
+      else { fctx.setTransform(1, 0, 0, 1, 0, 0); fctx.clearRect(0, 0, fly.width, fly.height); done(); }
+    };
+    requestAnimationFrame(frame);
+  });
+  shuffling = false;
+  toast('Distribuindo as pedras…');
+}
+
 // ---------------------------------------------------------------------------
 // Estado recebido do árbitro → animações → tela
 // ---------------------------------------------------------------------------
@@ -508,6 +590,11 @@ async function playEvents(events: GameEvent[], prevBoard: NetView['hand']['board
         selected = null; targets = []; lastKey = null; announce4 = false;
         handOrder = [];
         handLog = [{}, {}];
+        renderChips();
+        renderBar();
+        drawBoard();
+        tray.replaceChildren();
+        if (!fast && !reduced) await shuffleAndDeal();
         dealing = true;
         renderAll();
         dealing = false;
@@ -756,10 +843,12 @@ function attachTileInput(btn: HTMLButtonElement, t: Tile): void {
     ghost.style.transform = `translate(${e.clientX - ghost.offsetWidth / 2}px, ${e.clientY - ghost.offsetHeight * 0.75}px) rotate(${tilt}deg) scale(1.12)`;
   };
 
+  btn.addEventListener('contextmenu', (e) => e.preventDefault());
   btn.addEventListener('pointerdown', (e) => {
     if (!view || sheetOpen) return;
     start = { x: e.clientX, y: e.clientY, id: e.pointerId };
     mode = null;
+    pressing = true;
     // Acompanha o dedo pela tela inteira: mudar a pedra de lugar na bandeja solta o toque preso nela.
     addEventListener('pointermove', move);
     addEventListener('pointerup', end);
@@ -768,7 +857,7 @@ function attachTileInput(btn: HTMLButtonElement, t: Tile): void {
   const move = (e: PointerEvent): void => {
     if (!start || e.pointerId !== start.id) return;
     const dx = e.clientX - start.x, dy = e.clientY - start.y;
-    if (!mode && Math.hypot(dx, dy) > 8) {
+    if (!mode && Math.hypot(dx, dy) > (e.pointerType === 'mouse' ? 8 : 14)) {
       // Para cima na sua vez: jogar. Para o lado (ou fora da vez): ordenar a mão.
       const up = dy < -12 && Math.abs(dy) > Math.abs(dx);
       if (up && isMyTurn() && ((selected && tileId(selected) === tileId(t)) || selectTile(t))) mode = 'play';
@@ -798,6 +887,8 @@ function attachTileInput(btn: HTMLButtonElement, t: Tile): void {
     removeEventListener('pointermove', move);
     removeEventListener('pointerup', end);
     removeEventListener('pointercancel', end);
+    pressing = false;
+    if (trayPending) queueMicrotask(() => { if (!pressing && !sorting) renderTray(); });
     const was = mode;
     start = null;
     mode = null;
@@ -811,6 +902,7 @@ function attachTileInput(btn: HTMLButtonElement, t: Tile): void {
       handOrder = [...tray.querySelectorAll<HTMLElement>('.tile')].map((x) => x.dataset.id!);
       if (sorting) { sorting = false; playTick(); }
       if (over) playSelected(over.arm, gr);
+      if (trayPending) renderTray();
       return;
     }
     if (e.type !== 'pointerup' || !isMyTurn()) return;

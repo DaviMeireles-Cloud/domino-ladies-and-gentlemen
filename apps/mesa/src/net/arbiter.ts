@@ -47,6 +47,8 @@ export interface ArbiterOptions {
 }
 
 const BOT_NAMES = ['Helena', 'Augusto', 'Vicente'];
+/** Duração da mexida e distribuição das pedras na tela (ms). */
+const DEAL_MS = 2500;
 /** Primeiro convidado vira o parceiro (assento 2); depois os adversários. */
 const JOIN_ORDER = [2, 1, 3];
 
@@ -58,6 +60,8 @@ export class Arbiter {
   /** Conta as passagens de vez: o relógio de 20 s só recomeça quando ela muda. */
   private turnSerial = 0;
   private deadlineSerial = -1;
+  /** Quando as pedras foram distribuídas: os aparelhos mostram a mexida antes do jogo andar. */
+  private dealtAt = 0;
   private galoDecision = new Map<string, boolean>();
   private nextHandTimer: number | null = null;
 
@@ -116,6 +120,7 @@ export class Arbiter {
     const m = createMatch(secureSeed());
     this.state = m.state;
     this.turnSerial++;
+    this.noteDeal(m.events);
     this.schedule();
     this.broadcastAll(m.events);
   }
@@ -126,6 +131,7 @@ export class Arbiter {
     this.state = m.state;
     this.galoDecision.clear();
     this.turnSerial++;
+    this.noteDeal(m.events);
     this.schedule();
     this.broadcastAll(m.events);
   }
@@ -178,6 +184,7 @@ export class Arbiter {
     this.clearTimers();
     this.state = res.state;
     // Primeiro liga o relógio, depois envia: assim cada aparelho recebe o tempo restante da vez.
+    this.noteDeal(res.events);
     this.schedule();
     this.broadcastAll(res.events);
     return true;
@@ -209,6 +216,10 @@ export class Arbiter {
       turnSerial: this.turnSerial,
       isHost: seat === 0,
     };
+  }
+
+  private noteDeal(events: GameEvent[]): void {
+    if (events.some((e) => e.type === 'HAND_DEALT')) this.dealtAt = Date.now();
   }
 
   private broadcastAll(events: GameEvent[]): void {
@@ -278,15 +289,17 @@ export class Arbiter {
     }
 
     const turn = h.turn;
+    // Tempo da mexida das pedras na tela (só no começo da mão).
+    const dealWait = this.o.fast ? 0 : Math.max(0, this.dealtAt + DEAL_MS - Date.now());
     if (this.isBot(turn)) this.deadline = null;
     if (this.isBot(turn)) {
-      let delay = 850 + Math.random() * 650;
+      let delay = 850 + Math.random() * 650 + dealWait;
       if (pc && !this.isBot(pc.seat)) delay = 5000; // dá tempo de a pessoa contar
       this.later(delay, () => this.botPlay(turn));
     } else {
       // Pessoa (anfitrião ou convidado, conectado ou não): tempo da regra (20 s), depois jogada automática.
       if (this.deadline === null || this.deadlineSerial !== this.turnSerial) {
-        this.deadline = Date.now() + st.config.turnSeconds * 1000;
+        this.deadline = Date.now() + dealWait + st.config.turnSeconds * 1000;
         this.deadlineSerial = this.turnSerial;
       }
       const ms = Math.max(0, this.deadline - Date.now());

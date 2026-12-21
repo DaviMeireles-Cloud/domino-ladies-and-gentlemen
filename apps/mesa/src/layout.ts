@@ -156,6 +156,13 @@ function step(t: Turtle, inner: number, outer: number, key: string, prev: Rect, 
         : [s, cw, ccw].filter((o) => (o === s ? out(s) : okTurn(o, o === cw)))
   );
   if (!options.length) options.push(s, cw, ccw);
+  // Carroça nunca faz a curva: fica sempre atravessada e centralizada na fileira, mesmo na
+  // ponta (é curta, cabe); quem vira é a pedra seguinte.
+  if (inner === outer && !clash(s.rect, all, prev, undefined, arm)) {
+    Object.assign(t, s.next);
+    all.push(s.rect);
+    return s.rect;
+  }
   const free = options.filter((o) => !clash(o.rect, all, prev, t.zone, arm));
   const loose = free.length ? free : options.filter((o) => !clash(o.rect, all, prev, undefined, arm));
   const pick = loose.find((o) => viable(o.next, 5, [...all, o.rect], o.rect, arm)) ?? loose[0] ?? s;
@@ -174,7 +181,7 @@ export interface Layout {
   all: Rect[];
 }
 
-export function layoutBoard(board: Board, hx: number, hy: number): Layout {
+function layoutOnce(board: Board, hx: number, hy: number): Layout {
   const o = board.opening;
   const rects: Rect[] = [
     board.openingIsDouble
@@ -197,6 +204,26 @@ export function layoutBoard(board: Board, hx: number, hy: number): Layout {
     });
   }
   return { rects, turtles, last, all };
+}
+
+function overlaps(rects: Rect[]): boolean {
+  for (let i = 0; i < rects.length; i++) for (let j = i + 1; j < rects.length; j++) {
+    const a = rects[i]!, b = rects[j]!;
+    const w = Math.min(a.cx + a.w / 2, b.cx + b.w / 2) - Math.max(a.cx - a.w / 2, b.cx - b.w / 2);
+    const h = Math.min(a.cy + a.h / 2, b.cy + b.h / 2) - Math.max(a.cy - a.h / 2, b.cy - b.h / 2);
+    if (w > 0.01 && h > 0.01) return true;
+  }
+  return false;
+}
+
+/**
+ * Posição de todas as pedras. Se, na área da mesa, alguma fileira esbarraria em outra
+ * (mesas baixas, mãos longas), reorganiza com mais espaço: a mesa só diminui o zoom.
+ */
+export function layoutBoard(board: Board, hx: number, hy: number): Layout {
+  let lay = layoutOnce(board, hx, hy);
+  for (let k = 1; k <= 6 && overlaps(lay.rects); k++) lay = layoutOnce(board, hx * (1 + 0.15 * k), hy * (1 + 0.15 * k));
+  return lay;
 }
 
 /** Retângulo onde a pedra entraria se fosse jogada naquele braço. */

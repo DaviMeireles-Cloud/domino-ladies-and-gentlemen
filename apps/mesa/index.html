@@ -24,7 +24,9 @@ body {
   background: radial-gradient(120% 80% at 50% 0%, #2a1b11 0%, #140d08 55%, #0b0705 100%);
   color: var(--ink); font: 15px/1.4 var(--sans); overflow: hidden;
   -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none;
+  -webkit-touch-callout: none; overscroll-behavior: none;
 }
+#tray, .tile, .tile canvas { touch-action: none; -webkit-touch-callout: none; -webkit-user-drag: none; }
 button { font: inherit; color: inherit; cursor: pointer; }
 button:focus-visible { outline: 2px solid var(--gold-2); outline-offset: 2px; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
@@ -165,8 +167,8 @@ body.my-turn #status { color: var(--gold-2); }
   padding: 6px 6px 6px 12px; border-radius: 999px; background: #a9813f; color: #2a1a06;
 }
 #turnPill[hidden] { display: none; }
-#turnPill b { position: relative; z-index: 1; font-size: 13.5px; white-space: nowrap; }
-#turnPill .secs { position: relative; z-index: 1; padding: 2px 8px; border-radius: 999px; background: rgba(42,26,6,.18); font: 700 12px/1.3 var(--sans); font-variant-numeric: tabular-nums; }
+#turnPill b { position: relative; z-index: 1; font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+#turnPill .secs { position: relative; z-index: 1; flex: none; white-space: nowrap; padding: 2px 8px; border-radius: 999px; background: rgba(42,26,6,.18); font: 700 12px/1.3 var(--sans); font-variant-numeric: tabular-nums; }
 #turnPill.hurry .secs { background: #a3402e; color: #fff; }
 #timer { position: absolute; inset: 0; display: block; border-radius: inherit; background: linear-gradient(90deg, #f0d08a, #ddb465); transform-origin: left; transform: scaleX(0); }
 #timer.run { animation-name: bar; animation-duration: 12s; animation-timing-function: linear; animation-fill-mode: forwards; }
@@ -203,7 +205,7 @@ body.my-turn #tray { border-color: rgba(210,174,108,.75); box-shadow: 0 0 22px r
 .tile { filter: drop-shadow(0 3px 4px rgba(0,0,0,.35)); }
 .tile.shake { animation: shake .35s; }
 @keyframes shake { 25% { transform: translateX(-5px); } 75% { transform: translateX(5px); } }
-.ghost { position: fixed; left: 0; top: 0; z-index: 60; pointer-events: none; filter: drop-shadow(0 16px 16px rgba(0,0,0,.55)); transition: transform 40ms linear; }
+.ghost { position: fixed; left: 0; top: 0; z-index: 60; pointer-events: none; filter: drop-shadow(0 16px 16px rgba(0,0,0,.55)); will-change: transform; }
 .ghost.hot { filter: drop-shadow(0 0 10px rgba(240,212,154,.95)) drop-shadow(0 14px 14px rgba(0,0,0,.55)); }
 #fly { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 50; }
 

@@ -230,6 +230,16 @@ export function playDeal(): void {
   for (let i = 0; i < 7; i++) hit(a, t + i * 0.075 + Math.random() * 0.015, 0.16 + Math.random() * 0.06);
 }
 
+/** Pedras sendo mexidas na mesa (barulho de várias pedras batendo umas nas outras). */
+export function playShuffle(seconds = 1.4): void {
+  const a = audio();
+  if (!a) return;
+  const t = a.currentTime + 0.02;
+  const n = Math.round(seconds * 26);
+  for (let i = 0; i < n; i++) hit(a, t + Math.random() * seconds, 0.08 + Math.random() * 0.16);
+  vibrate([20, 60, 20, 60, 20]);
+}
+
 /** Aviso discreto de que chegou a sua vez. */
 export function playYourTurn(): void {
   const a = audio();

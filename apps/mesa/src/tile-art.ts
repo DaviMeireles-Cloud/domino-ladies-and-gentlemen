@@ -111,6 +111,23 @@ export function paintTile(ctx: CanvasRenderingContext2D, x: number, y: number, w
   ctx.fill();
 }
 
+/** Verso da pedra (virada para baixo), para a mexida no começo da mão. */
+export function paintBack(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
+  const short = Math.min(w, h);
+  const r = short * 0.14;
+  ctx.fillStyle = '#2a231c';
+  rr(ctx, x, y, w, h, r);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(226,184,102,.55)';
+  ctx.lineWidth = Math.max(1, short * 0.04);
+  rr(ctx, x + short * 0.1, y + short * 0.1, w - short * 0.2, h - short * 0.2, r * 0.6);
+  ctx.stroke();
+  ctx.fillStyle = 'rgba(226,184,102,.75)';
+  ctx.beginPath();
+  ctx.arc(x + w / 2, y + h / 2, short * 0.09, 0, Math.PI * 2);
+  ctx.fill();
+}
+
 const cache = new Map<string, HTMLCanvasElement>();
 
 /** Pedra pronta em cache, com margem para a sombra discreta. */

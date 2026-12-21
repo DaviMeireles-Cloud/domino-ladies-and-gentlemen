@@ -13,7 +13,7 @@ function overlap(a: Rect, b: Rect): number {
   return w > 0 && h > 0 ? w * h : 0;
 }
 
-let seed = 1, worst = 0, bad = 0, maxTiles = 0, uturns = 0, stairs = 0;
+let seed = 1, worst = 0, bad = 0, maxTiles = 0, uturns = 0, stairs = 0, offDoubles = 0;
 const examples: string[] = [];
 for (let g = 0; g < N; g++) {
   let s: MatchState = createMatch(seed++).state;
@@ -31,6 +31,16 @@ for (let g = 0; g < N; g++) {
     const b = s.hand.board;
     if (!b) continue;
     const { rects } = layoutBoard(b, HX, HY);
+    // Carroça sempre atravessada e centralizada na linha da pedra em que encosta (pedido do usuário).
+    for (const arm of ['left', 'right', 'up', 'down']) {
+      const rs = rects.filter((r) => r.key.startsWith(arm + '-'));
+      for (let i = 1; i < rs.length; i++) {
+        const d = rs[i]!, prev = rs[i - 1]!;
+        if (d.v1 !== d.v2) continue;
+        const hp = prev.w > prev.h;
+        if (!(hp ? Math.abs(d.cy - prev.cy) < 0.01 && d.h > d.w : Math.abs(d.cx - prev.cx) < 0.01 && d.w > d.h)) offDoubles++;
+      }
+    }
     // "Escadinha": duas curvas seguidas no mesmo braço (pedras comuns mudando de direção duas vezes seguidas).
     for (const arm of ['left', 'right', 'up', 'down']) {
       const rs = rects.filter((r) => r.key.startsWith(arm + '-') && r.v1 !== r.v2);
@@ -52,6 +62,6 @@ for (let g = 0; g < N; g++) {
     }
   }
 }
-console.log(`mãos: ${N} · maior mesa: ${maxTiles} pedras · sobreposições: ${bad} · pior área: ${worst.toFixed(2)} · pedras lado a lado: ${uturns} · escadinhas: ${stairs}`);
+console.log(`mãos: ${N} · maior mesa: ${maxTiles} pedras · sobreposições: ${bad} · pior área: ${worst.toFixed(2)} · pedras lado a lado: ${uturns} · escadinhas: ${stairs} · carroças fora do centro: ${offDoubles}`);
 for (const e of examples) console.log('  ', e);
-if (bad > 0 || uturns > 0) { console.error('FALHOU: pedras sobrepostas ou lado a lado'); process.exit(1); }
+if (bad > 0 || uturns > 0 || offDoubles > 0) { console.error('FALHOU: pedras sobrepostas ou lado a lado'); process.exit(1); }
