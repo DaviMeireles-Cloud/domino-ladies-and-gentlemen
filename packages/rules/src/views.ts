@@ -26,6 +26,7 @@ export interface PublicView {
     countPendingSeat: number | null;
   };
   turnSeconds: number;
+  autoScoring: boolean;
 }
 
 export interface PlayerView extends PublicView {
@@ -61,6 +62,7 @@ export function publicView(state: MatchState): PublicView {
       countPendingSeat: h.pendingCount ? h.pendingCount.seat : null,
     },
     turnSeconds: state.config.turnSeconds,
+    autoScoring: state.config.autoScoring,
   };
 }
 
@@ -76,7 +78,7 @@ export function playerView(state: MatchState, seat: Seat): PlayerView {
     countOptions: h.pendingCount && h.pendingCount.seat === seat ? h.pendingCount.options.slice() : null,
     canAnnounceFourDoubles: myTurn && !h.firstActionDone[seat] && h.doublesDealt[seat] === 4 && !h.fourDoubles,
     canChooseFiveDoubles: myTurn && !h.firstActionDone[seat] && !h.fiveChoiceDone[seat] && h.doublesDealt[seat] >= 5,
-    canCallGalo: h.phase === 'playing',
+    canCallGalo: h.phase === 'playing' && !state.config.autoScoring,
     hasPlayable: myTurn && hasPlayable(state, seat),
   };
 }

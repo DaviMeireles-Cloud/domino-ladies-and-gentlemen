@@ -99,7 +99,7 @@ export type GameEvent =
   | { type: 'PASS_POINTS'; seat: Seat; points: number; to: Team }
   | { type: 'ILLEGAL_PASS'; seat: Seat; loser: Team }
   | { type: 'COUNT_OFFERED'; seat: Seat }
-  | { type: 'COUNT_CHOSEN'; seat: Seat; chosen: number; truePoints: number; correct: boolean }
+  | { type: 'COUNT_CHOSEN'; seat: Seat; chosen: number; truePoints: number; correct: boolean; auto?: boolean }
   | { type: 'COUNT_EXPIRED'; seat: Seat; lostPoints: number }
   | { type: 'GALO_CALLED'; seat: Seat }
   | { type: 'GALO_RESOLVED'; seat: Seat; happened: boolean; called: boolean; points: number; to: Team }

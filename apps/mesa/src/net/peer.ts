@@ -52,6 +52,8 @@ export interface HostHandlers {
   onAction(conn: DataConnection, raw: unknown): void;
   onLeave(conn: DataConnection): void;
   onStatus(text: string, ok: boolean): void;
+  /** Chamada de voz: quadro de áudio ou entrada/saída da chamada. */
+  onVoice(conn: DataConnection, m: GuestMessage): void;
 }
 
 export class HostNet {
@@ -106,6 +108,8 @@ export class HostNet {
         this.h.onHello(conn, m.jogadorId, String(m.nome ?? ''));
       } else if (m.t === 'acao') {
         this.h.onAction(conn, m.acao);
+      } else if (m.t === 'voz' || m.t === 'voz-on') {
+        this.h.onVoice(conn, m);
       }
     });
     const gone = (): void => { if (this.lastSeen.delete(conn)) this.h.onLeave(conn); };

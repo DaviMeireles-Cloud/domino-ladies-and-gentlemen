@@ -52,10 +52,23 @@ export interface NetView extends PlayerView {
   isHost: boolean;
 }
 
+/** Configuração escolhida por quem cria a sala, antes de começar. */
+export interface RoomConfig {
+  /** true = 20 s por jogada (como era); false = sem relógio. */
+  tempo: boolean;
+  /** true = contagem, galo e passe automáticos; false = manual (cantar, Galo, Passei). */
+  auto: boolean;
+}
+export const DEFAULT_ROOM_CONFIG: RoomConfig = { tempo: true, auto: false };
+
 export type HostMessage =
   | { t: 'bemvindo'; seat: number; code: string }
   | { t: 'recusado'; motivo: 'sala-cheia' | 'partida-em-andamento' | 'versao' }
-  | { t: 'sala'; code: string; seat: number; seats: SeatPublic[]; started: boolean }
+  | { t: 'sala'; code: string; seat: number; seats: SeatPublic[]; started: boolean; config: RoomConfig }
+  /** Áudio da chamada: `s` é o assento de quem fala; `d`, o quadro comprimido em base64. */
+  | { t: 'voz'; s: number; d: string }
+  /** Quem está na chamada de voz (por assento). */
+  | { t: 'vozes'; on: boolean[] }
   | { t: 'estado'; view: NetView; events: GameEvent[] }
   | { t: 'erro'; erro: string }
   | { t: 'ping'; at: number };
@@ -63,7 +76,9 @@ export type HostMessage =
 export type GuestMessage =
   | { t: 'ola'; v: number; jogadorId: string; nome: string }
   | { t: 'acao'; acao: ClientAction }
-  | { t: 'pong'; at: number };
+  | { t: 'pong'; at: number }
+  | { t: 'voz'; d: string }
+  | { t: 'voz-on'; on: boolean };
 
 export function randomCode(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(4));

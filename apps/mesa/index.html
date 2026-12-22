@@ -59,6 +59,15 @@ button:focus-visible { outline: 2px solid var(--gold-2); outline-offset: 2px; }
 @keyframes gain { 0% { opacity: 0; transform: translateY(6px) scale(.8); } 12% { opacity: 1; transform: none; } 75% { opacity: 1; } 100% { opacity: 0; transform: translateY(-4px); } }
 @keyframes bump { 40% { transform: scale(1.18); } }
 .mid { text-align: center; display: grid; gap: 5px; justify-items: center; }
+.mid .btns { display: flex; gap: 6px; }
+#vozBtn { min-height: 36px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--line); background: rgba(244,234,216,.08); font-weight: 600; font-size: 13px; display: inline-flex; align-items: center; gap: 5px; }
+#vozBtn svg, .vozbtn svg { width: 15px; height: 15px; flex: none; }
+#vozBtn { width: 40px; justify-content: center; padding: 0; }
+#vozBtn span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+#vozBtn[data-state="on"], .vozbtn[data-state="on"] { background: #2f7d55; border-color: #58c28b; color: #eafff2; }
+#vozBtn[data-state="mute"], .vozbtn[data-state="mute"] { background: #7a2f26; border-color: #d0705f; color: #ffe9e4; }
+#vozBtn.talk { box-shadow: 0 0 0 2px #7ee2a8, 0 0 14px rgba(126,226,168,.6); }
+#vozBtn[hidden] { display: none; }
 #handLabel { font: 500 12px/1 var(--sans); color: var(--muted); }
 #menuBtn { min-height: 36px; padding: 0 16px; border-radius: 999px; border: 1px solid var(--line); background: rgba(244,234,216,.08); font-weight: 600; font-size: 13px; }
 
@@ -71,7 +80,7 @@ button:focus-visible { outline: 2px solid var(--gold-2); outline-offset: 2px; }
 .felt {
   height: 100%; border-radius: 15px; position: relative; overflow: hidden;
   display: grid; grid-template-rows: auto 1fr;
-  background: var(--felt-noise), radial-gradient(110% 85% at 50% 45%, #1d6149 0%, #12452f 55%, #0a2c1f 100%);
+  background: var(--felt-noise), var(--felt-bg, radial-gradient(110% 85% at 50% 45%, #1d6149 0%, #12452f 55%, #0a2c1f 100%));
   box-shadow: inset 0 0 0 1px rgba(210,174,108,.35), inset 0 10px 30px rgba(0,0,0,.45), inset 0 -10px 30px rgba(0,0,0,.35);
 }
 #chips { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; padding: 14px 8px 0; position: relative; z-index: 2; }
@@ -109,6 +118,16 @@ button:focus-visible { outline: 2px solid var(--gold-2); outline-offset: 2px; }
 }
 .ring.run { animation-name: drain; animation-duration: 12s; animation-timing-function: linear; animation-fill-mode: forwards; }
 @keyframes drain { from { --t: 1; } to { --t: 0; } }
+.cnt {
+  position: absolute; right: -6px; bottom: -4px; z-index: 2; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 999px;
+  display: grid; place-items: center; font: 700 10.5px/1 var(--sans); font-style: normal; color: #1b120a;
+  background: #f4ead8; box-shadow: 0 0 0 1.5px rgba(10,20,14,.9);
+}
+.chip.last .cnt { background: #f3a58f; }
+.mic { position: absolute; left: -5px; top: -5px; z-index: 2; width: 16px; height: 16px; border-radius: 50%; display: grid; place-items: center; background: #2f7d55; color: #eafff2; box-shadow: 0 0 0 1.5px rgba(10,20,14,.9); }
+.mic[hidden] { display: none; }
+.mic svg { width: 10px; height: 10px; }
+.chip.talk .av, .me.talk .av { box-shadow: inset 0 0 0 1.5px rgba(255,240,210,.55), 0 0 0 2.5px #7ee2a8, 0 0 14px rgba(126,226,168,.75); }
 .who { display: grid; line-height: 1.15; }
 .who .state { font: 500 10px/1.25 var(--sans); letter-spacing: -.01em; color: var(--muted); min-height: 1.25em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .who b { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -182,6 +201,7 @@ body.my-turn #status { color: var(--gold-2); }
 .act:disabled { opacity: .38; cursor: default; }
 #galoBtn { background: linear-gradient(#e7c785, #b88e45); color: #26180a; border-color: transparent; box-shadow: 0 3px 0 #7a5a26; }
 #galoBtn:disabled { box-shadow: none; }
+body.auto #passBtn, body.auto #galoBtn { display: none; }
 #fourBtn[aria-pressed="true"] { background: var(--gold-2); color: #26180a; }
 
 /* Mão (a contagem aparece por cima dela, para a mesa ficar toda à vista) */
@@ -212,7 +232,7 @@ body.my-turn #tray { border-color: rgba(210,174,108,.75); box-shadow: 0 0 22px r
 #fly { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 50; }
 
 /* Folha inferior */
-#sheet { position: fixed; inset: 0; z-index: 70; background: rgba(0,0,0,.55); display: flex; align-items: flex-end; justify-content: center; }
+#sheet { position: fixed; inset: 0; z-index: 78; background: rgba(0,0,0,.55); display: flex; align-items: flex-end; justify-content: center; }
 #sheet[hidden] { display: none; }
 .panel {
   width: min(560px, 100%); background: linear-gradient(#22170f, #170f09); border-top: 1px solid rgba(210,174,108,.6);
@@ -293,13 +313,32 @@ body.my-turn #tray { border-color: rgba(210,174,108,.75); box-shadow: 0 0 22px r
 #lb-seats small { font-size: 11px; color: var(--gold); letter-spacing: .04em; }
 #lb-seats i { color: var(--muted); font-style: normal; }
 .lb .hint { font-size: 13px; color: var(--muted); margin: 0; }
+.cfg { display: grid; gap: 12px; padding: 14px; border-radius: 16px; border: 1px solid rgba(210,174,108,.45); background: rgba(244,234,216,.05); }
+.cfg h2 { margin: 0; font: 600 22px/1.1 var(--serif); }
+.cfg .opt { display: grid; gap: 6px; }
+.cfg .opt > span { font-size: 13px; font-weight: 600; color: var(--ink); }
+.cfg small { font-size: 12px; color: var(--muted); line-height: 1.4; }
+.seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: 14px; background: rgba(0,0,0,.3); border: 1px solid var(--line); }
+.lb .seg button { min-height: 42px; border-radius: 10px; border: 0; background: none; font-size: 14px; color: var(--muted); }
+.lb .seg button[aria-pressed="true"] { background: linear-gradient(#e7c785, #b88e45); color: #26180a; }
+.lb .seg button:disabled { opacity: 1; cursor: default; }
+.cfg.ro .seg button:not([aria-pressed="true"]) { opacity: .45; }
+.lb .duo { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.lb .vozbtn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
+#lb-seats .mk { color: #7ee2a8; font-size: 11px; margin-left: 6px; }
+/* Aparência */
+.looks { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; margin: 4px 0 10px; }
+.look { display: grid; gap: 6px; justify-items: center; padding: 8px 6px; border-radius: 14px; border: 1px solid var(--line); background: rgba(244,234,216,.05); font-size: 12px; font-weight: 600; }
+.look[aria-pressed="true"] { border-color: var(--gold-2); box-shadow: 0 0 0 1.5px var(--gold-2); background: rgba(240,212,154,.1); }
+.look .sw { width: 70px; height: 46px; border-radius: 10px; }
+.look canvas { width: 26px; height: 52px; }
 </style>
 </head>
 <body>
 <div id="app">
   <header class="score">
     <div class="team us"><span>Nós</span><div class="num"><b id="s0">0</b><em class="gain" id="g0"></em></div><span class="prog"><i id="p0"></i></span></div>
-    <div class="mid"><span id="handLabel">Mão 1 · até 200</span><button id="menuBtn">Menu</button></div>
+    <div class="mid"><span id="handLabel">Mão 1 · até 200</span><div class="btns"><button id="menuBtn">Menu</button><button id="vozBtn" data-state="off" aria-label="Chamada de voz" hidden></button></div></div>
     <div class="team them"><span>Eles</span><div class="num"><em class="gain" id="g1"></em><b id="s1">0</b></div><span class="prog"><i id="p1"></i></span></div>
   </header>
   <section class="table" aria-label="Mesa">
@@ -312,7 +351,7 @@ body.my-turn #tray { border-color: rgba(210,174,108,.75); box-shadow: 0 0 22px r
     </div>
   </section>
   <div class="bar">
-    <div class="me"><div class="av"><span id="meInitial">V</span></div><div class="txt"><div id="turnPill" hidden><i id="timer"></i><b>Sua vez de jogar!</b><span class="secs">20 s</span></div><span id="status">Preparando a mesa…</span></div></div>
+    <div class="me"><div class="av"><span id="meInitial">V</span><em class="mic" id="meMic" hidden></em></div><div class="txt"><div id="turnPill" hidden><i id="timer"></i><b>Sua vez de jogar!</b><span class="secs">20 s</span></div><span id="status">Preparando a mesa…</span></div></div>
     <button id="fourBtn" class="act" hidden aria-pressed="false">4 carroças</button>
     <button id="passBtn" class="act" disabled>Passei</button>
     <button id="galoBtn" class="act">Galo!</button>
@@ -336,6 +375,7 @@ body.my-turn #tray { border-color: rgba(210,174,108,.75); box-shadow: 0 0 22px r
     <p class="or">ou entre na sala de um amigo</p>
     <div class="row"><input id="codigo" maxlength="4" autocapitalize="characters" autocomplete="off" spellcheck="false" placeholder="CÓDIGO" aria-label="Código da sala"><button id="entrar">Entrar</button></div>
     <button id="sozinho">Jogar sozinho contra robôs</button>
+    <button class="lookBtn">Aparência da mesa e das pedras</button>
     <p id="lb-msg" role="alert"></p>
     <p class="hint">Quem cria a sala é o juiz da partida: embaralha as 28 pedras e confere cada jogada. Deixe a tela dele aberta até o fim.</p>
   </div>
@@ -344,6 +384,17 @@ body.my-turn #tray { border-color: rgba(210,174,108,.75); box-shadow: 0 0 22px r
     <div id="lb-code"></div>
     <button id="convidar">Convidar pelo link</button>
     <ul id="lb-seats"></ul>
+    <section class="cfg" id="lb-config" aria-label="Configuração da partida">
+      <h2>Configuração da partida</h2>
+      <div class="opt"><span>Temporizador</span>
+        <div class="seg" data-k="tempo"><button data-v="1">20 s por jogada</button><button data-v="0">Sem tempo</button></div>
+        <small id="cfg-tempo"></small></div>
+      <div class="opt"><span>Contagem dos pontos, galo e passe</span>
+        <div class="seg" data-k="auto"><button data-v="0">Manual</button><button data-v="1">Automático</button></div>
+        <small id="cfg-auto"></small></div>
+      <small id="cfg-who"></small>
+    </section>
+    <div class="duo"><button id="lb-voz" class="vozbtn" data-state="off"></button><button class="lookBtn">Aparência</button></div>
     <button id="comecar" class="main">Começar partida</button>
     <p id="lb-wait" class="hint">Aguardando quem criou a sala começar a partida.</p>
     <p id="lb-status" role="status"></p>

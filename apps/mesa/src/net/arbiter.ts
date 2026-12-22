@@ -8,6 +8,7 @@
 import {
   apply,
   createMatch,
+  defaultConfig,
   hasPlayable,
   isDouble,
   legalPlays,
@@ -17,8 +18,8 @@ import {
   tablePoints,
   tileId,
 } from '@domino/rules';
-import type { Command, GameEvent, MatchState, Seat } from '@domino/rules';
-import { cleanName, type ClientAction, type HostMessage, type NetView, type SeatKind, type SeatPublic } from './protocol';
+import type { Command, GameEvent, MatchState, RulesConfig, Seat } from '@domino/rules';
+import { cleanName, DEFAULT_ROOM_CONFIG, type ClientAction, type HostMessage, type NetView, type RoomConfig, type SeatKind, type SeatPublic } from './protocol';
 
 export interface SeatInfo {
   name: string;
@@ -32,6 +33,7 @@ export interface ArbiterSnapshot {
   code: string;
   seats: SeatInfo[];
   state: MatchState | null;
+  config?: RoomConfig;
 }
 
 export interface ArbiterOptions {
@@ -51,10 +53,13 @@ const BOT_NAMES = ['Helena', 'Augusto', 'Vicente'];
 const DEAL_MS = 2500;
 /** Primeiro convidado vira o parceiro (assento 2); depois os adversários. */
 const JOIN_ORDER = [2, 1, 3];
+/** No modo automático, quanto esperar antes de passar pela pessoa sem jogada (para ela ver). */
+const AUTO_PASS_MS = 1300;
 
 export class Arbiter {
   state: MatchState | null = null;
   seats: SeatInfo[];
+  config: RoomConfig = { ...DEFAULT_ROOM_CONFIG };
   private timers: number[] = [];
   private deadline: number | null = null;
   /** Conta as passagens de vez: o relógio de 20 s só recomeça quando ela muda. */
@@ -69,6 +74,7 @@ export class Arbiter {
     if (snap) {
       this.seats = snap.seats.map((s, i) => ({ ...s, online: i === 0 }));
       this.state = snap.state;
+      if (snap.config) this.config = { ...snap.config };
     } else {
       this.seats = [
         { name: cleanName(o.hostName), kind: 'anfitriao', playerId: o.hostId, online: true },
@@ -113,11 +119,23 @@ export class Arbiter {
     return this.seats.map((s) => ({ name: s.name, kind: s.kind, online: s.online }));
   }
 
+  /** Regras da partida a partir da configuração da sala. */
+  private rules(): RulesConfig {
+    return { ...defaultConfig, turnSeconds: this.config.tempo ? defaultConfig.turnSeconds : 0, autoScoring: this.config.auto };
+  }
+
+  /** Muda a configuração (só antes de começar). */
+  setConfig(c: Partial<RoomConfig>): void {
+    if (this.started) return;
+    this.config = { tempo: c.tempo ?? this.config.tempo, auto: c.auto ?? this.config.auto };
+    this.broadcastAll([]);
+  }
+
   start(): void {
     if (this.started) return;
     let b = 0;
     this.seats = this.seats.map((s) => (s.kind === 'vago' ? { name: BOT_NAMES[b++] ?? 'Robô', kind: 'robo', playerId: null, online: true } : s));
-    const m = createMatch(secureSeed());
+    const m = createMatch(secureSeed(), this.rules());
     this.state = m.state;
     this.turnSerial++;
     this.noteDeal(m.events);
@@ -127,7 +145,7 @@ export class Arbiter {
 
   newMatch(): void {
     this.clearTimers();
-    const m = createMatch(secureSeed());
+    const m = createMatch(secureSeed(), this.rules());
     this.state = m.state;
     this.galoDecision.clear();
     this.turnSerial++;
@@ -227,7 +245,7 @@ export class Arbiter {
       const s = this.seats[seat]!;
       if (s.kind === 'robo' || s.kind === 'vago' || !s.online) continue;
       if (this.state) this.o.send(seat, { t: 'estado', view: this.viewFor(seat), events });
-      else this.o.send(seat, { t: 'sala', code: this.o.code, seat, seats: this.seatsPublic(), started: false });
+      else this.o.send(seat, { t: 'sala', code: this.o.code, seat, seats: this.seatsPublic(), started: false, config: { ...this.config } });
     }
     this.o.persist?.(this.snapshot());
   }
@@ -239,7 +257,7 @@ export class Arbiter {
   }
 
   snapshot(): ArbiterSnapshot {
-    return { v: 1, code: this.o.code, seats: this.seats.map((s) => ({ ...s })), state: this.state };
+    return { v: 1, code: this.o.code, seats: this.seats.map((s) => ({ ...s })), state: this.state, config: { ...this.config } };
   }
 
   // -------------------------------------------------------------------------
@@ -284,7 +302,7 @@ export class Arbiter {
       });
     }
     const g = h.galo;
-    if (g && this.isBot(g.seat) && g.windowOpen && !g.called && this.botWantsGalo(g.seat)) {
+    if (g && !st.config.autoScoring && this.isBot(g.seat) && g.windowOpen && !g.called && this.botWantsGalo(g.seat)) {
       this.later(450, () => this.run({ type: 'CALL_GALO', seat: g.seat }, null));
     }
 
@@ -296,6 +314,13 @@ export class Arbiter {
       let delay = 850 + Math.random() * 650 + dealWait;
       if (pc && !this.isBot(pc.seat)) delay = 5000; // dá tempo de a pessoa contar
       this.later(delay, () => this.botPlay(turn));
+    } else if (st.config.autoScoring && h.board && !hasPlayable(st, turn)) {
+      // Modo automático: sem pedra que encaixa, o árbitro passa pela pessoa (sem punição).
+      this.deadline = null;
+      this.later(AUTO_PASS_MS + dealWait, () => this.run({ type: 'TIMEOUT', seat: turn }, null));
+    } else if (st.config.turnSeconds <= 0) {
+      // Partida sem relógio: espera a pessoa jogar o tempo que precisar.
+      this.deadline = null;
     } else {
       // Pessoa (anfitrião ou convidado, conectado ou não): tempo da regra (20 s), depois jogada automática.
       if (this.deadline === null || this.deadlineSerial !== this.turnSerial) {

@@ -10,9 +10,11 @@
 import { armEnd, parseTileId, tablePoints, tileId } from '@domino/rules';
 import type { Arm, GameEvent, Tile } from '@domino/rules';
 import { bounds, layoutBoard, openingRect, targetRect, type Layout, type Rect } from './layout';
-import { feltNoise, paintBack, paintTile, tileImage, woodGrain } from './tile-art';
-import { cleanCode, cleanName, type ClientAction, type NetView, type SeatPublic } from './net/protocol';
-import { loadSession, Room } from './net/room';
+import { feltNoise, paintBack, paintTile, tileImage, tileThemeId } from './tile-art';
+import { applyTable, applyTiles, TABLE_THEMES, tableSwatch, tableThemeId, TILE_THEMES, tileThemeSaved } from './themes';
+import { voiceSupported } from './voice';
+import { cleanCode, cleanName, type ClientAction, type NetView, type RoomConfig } from './net/protocol';
+import { loadSession, Room, type LobbyInfo } from './net/room';
 import { playClack, playDeal, playError, playKnock, playPoints, playRooster, playShuffle, playTick, playTimerTick, playYourTurn, setSound, soundOn, unlockOnFirstTouch } from './sounds';
 
 const $ = <T extends HTMLElement>(s: string): T => document.querySelector(s) as T;
@@ -48,6 +50,8 @@ const room = new Room({
   onError: (e) => { toast(ERR[e] ?? 'Jogada recusada pelo juiz da partida', 'bad'); },
   onStatus: (t, ok) => netStatus(t, ok),
   onFatal: (r) => showStart(FATAL[r] ?? 'A conexão com a sala caiu.'),
+  onVoices: (on) => { voices = on; renderVoice(); },
+  onSpeaking: (seat, talking) => markTalking(seat, talking),
 }, fast);
 
 function act(a: ClientAction): void { room.act(a); }
@@ -62,7 +66,8 @@ const clack = (strength = 1): void => { if (strength < 0.5) playTick(); else pla
 // Texturas e topo da mesa
 // ---------------------------------------------------------------------------
 document.documentElement.style.setProperty('--felt-noise', `url(${feltNoise()})`);
-document.documentElement.style.setProperty('--wood', `url(${woodGrain()})`);
+applyTable(tableThemeId());
+applyTiles(tileThemeSaved());
 
 const chipsEl = $('#chips');
 for (const p of [1, 2, 3]) {
@@ -72,7 +77,7 @@ for (const p of [1, 2, 3]) {
   // Como na referência: etiqueta da dupla no alto, avatar, nome e a situação (jogando, segundos, última pedra).
   el.innerHTML = `
     <span class="tag">${p === 2 ? 'Parceiro' : 'Adversário'}</span>
-    <div class="av"><span></span><i class="ring"></i></div>
+    <div class="av"><span></span><i class="ring"></i><em class="cnt"></em><em class="mic" hidden></em></div>
     <div class="who"><b></b><small class="state"></small><span class="backs"></span></div>
     <em class="bubble" hidden></em>`;
   chipsEl.append(el);
@@ -261,7 +266,10 @@ function renderChips(): void {
     const playing = view.hand.phase === 'playing' && view.hand.turn === seat && view.status === 'playing';
     el.dataset.state = off ? 'fora do ar' : playing ? 'jogando' : n === 1 && view.hand.phase === 'playing' ? 'Última pedra' : robot ? 'robô' : '';
     el.querySelector('.state')!.textContent = el.dataset.state;
-    el.querySelector('.backs')!.innerHTML = `${'<i></i>'.repeat(n)}<span>${n}</span>`;
+    el.querySelector('.backs')!.innerHTML = '<i></i>'.repeat(n);
+    const cnt = el.querySelector<HTMLElement>('.cnt')!;
+    cnt.textContent = String(n);
+    el.setAttribute('aria-label', `${name}: ${n} ${n === 1 ? 'pedra' : 'pedras'}`);
     el.classList.toggle('off', off);
     el.classList.toggle('last', n === 1 && view.hand.phase === 'playing');
     el.classList.toggle('turn', playing);
@@ -277,14 +285,16 @@ function restartClock(): void {
   if (!view || view.status !== 'playing' || view.hand.phase !== 'playing') { turnEndsAt = null; updateClock(); return; }
   const turn = view.hand.turn;
   const total = turnMs();
-  const left = view.turnMsLeft ?? total;
-  turnEndsAt = Date.now() + Math.min(total, left);
   const key = `${view.turnSerial}`;
   if (key !== turnKey) {
     turnKey = key;
     lastTick = -1;
     if (turn === me() && !sheetOpen) playYourTurn();
   }
+  // Partida sem relógio (ou vez sem tempo correndo): só o aviso "Sua vez", sem contagem.
+  if (total <= 0 || view.turnMsLeft === null) { turnEndsAt = null; updateClock(); return; }
+  const left = view.turnMsLeft;
+  turnEndsAt = Date.now() + Math.min(total, left);
   const el = turn === me() ? $('#timer') : chipsEl.querySelector<HTMLElement>(`.pos-${pos(turn)} .ring`);
   if (!el) return;
   el.style.animationDuration = `${total}ms`;
@@ -298,16 +308,30 @@ function restartClock(): void {
 let lastTick = -1;
 function updateClock(): void {
   const pill = $('#turnPill');
-  if (!view || turnEndsAt === null || view.hand.phase !== 'playing' || view.status !== 'playing' || shuffling) {
+  if (!view || view.hand.phase !== 'playing' || view.status !== 'playing' || shuffling) {
     pill.hidden = true;
     return;
   }
+  if (turnEndsAt === null) {
+    // Sem relógio: pílula sem os segundos; no jogador da vez, só "jogando".
+    const mine = view.hand.turn === me();
+    pill.hidden = !mine;
+    pill.querySelector('b')!.textContent = view.hand.board ? 'Sua vez de jogar!' : 'Sua saída!';
+    pill.querySelector<HTMLElement>('.secs')!.hidden = true;
+    pill.classList.remove('hurry');
+    pill.classList.add('notime');
+    return;
+  }
+  pill.classList.remove('notime');
+  pill.querySelector<HTMLElement>('.secs')!.hidden = false;
   const secs = Math.max(0, Math.ceil((turnEndsAt - Date.now()) / 1000));
   const turn = view.hand.turn;
   const human = view.kinds[turn] !== 'robo';
   if (turn === me()) {
     pill.hidden = false;
-    pill.querySelector('b')!.textContent = view.hand.board ? 'Sua vez de jogar!' : 'Sua saída!';
+    // Tela estreita com Passei e Galo: texto curto para os segundos ficarem sempre à vista.
+    const narrow = innerWidth < 400 && !view.autoScoring;
+    pill.querySelector('b')!.textContent = view.hand.board ? (narrow ? 'Sua vez!' : 'Sua vez de jogar!') : 'Sua saída!';
     pill.querySelector('.secs')!.textContent = `${secs} s`;
     pill.classList.toggle('hurry', secs <= 5);
     if (secs <= 5 && secs > 0 && secs !== lastTick) { lastTick = secs; playTimerTick(); }
@@ -329,6 +353,7 @@ function renderBar(): void {
   $('#p1').style.width = `${Math.min(100, (view.scores[1 - view.team] / view.targetScore) * 100)}%`;
   $('#handLabel').textContent = `${view.code ? `Sala ${view.code} · ` : ''}Mão ${h.number} · até ${view.targetScore}`;
   document.body.classList.toggle('my-turn', mine);
+  document.body.classList.toggle('auto', view.autoScoring);
   $('#meInitial').textContent = (view.names[me()] || 'V').charAt(0).toUpperCase();
   if (!statusEl.classList.contains('msg')) statusEl.textContent = view.status === 'finished'
     ? 'Partida encerrada'
@@ -363,6 +388,7 @@ function renderBar(): void {
 }
 
 function renderAll(): void {
+  renderVoice();
   renderChips();
   renderBar();
   renderTray();
@@ -629,7 +655,9 @@ async function playEvents(events: GameEvent[], prevBoard: NetView['hand']['board
       }
       case 'PASSED':
         playKnock();
-        bubble(ev.seat, ev.seat === me() ? (ev.auto ? 'Tempo esgotado: você passou' : 'Você passou') : 'Passo');
+        bubble(ev.seat, ev.seat === me()
+          ? (ev.auto ? (view?.autoScoring ? 'Sem pedra que encaixe: você passou' : 'Tempo esgotado: você passou') : 'Você passou')
+          : 'Passo');
         break;
       case 'PASS_POINTS':
         break; // os pontos aparecem como "+20" ao lado do placar
@@ -637,6 +665,7 @@ async function playEvents(events: GameEvent[], prevBoard: NetView['hand']['board
         toast(`${ev.seat === me() ? 'Você passou' : `${nameOf(ev.seat)} passou`} com pedra na mão: partida perdida`, 'bad');
         break;
       case 'COUNT_CHOSEN':
+        if (ev.auto) { if (ev.seat !== me() && ev.truePoints) bubble(ev.seat, `+${ev.truePoints}`); break; }
         // Acertou: só o "+15" ao lado do placar (e no jogador, como na referência). Errou: avisa qual era a conta.
         if (ev.seat === me() && !ev.correct) toast(`Conta errada: era ${ev.truePoints || 'sem pontos'}`, 'bad');
         else if (ev.seat !== me() && ev.correct && ev.truePoints) bubble(ev.seat, `+${ev.truePoints}`);
@@ -649,7 +678,8 @@ async function playEvents(events: GameEvent[], prevBoard: NetView['hand']['board
         bubble(ev.seat, 'Galo!');
         break;
       case 'GALO_RESOLVED':
-        if (ev.happened && !ev.called) toast('Deu galo e ninguém cantou', 'bad');
+        if (ev.happened && view?.autoScoring) { playRooster(); bubble(ev.seat, 'Galo!'); }
+        else if (ev.happened && !ev.called) toast('Deu galo e ninguém cantou', 'bad');
         else if (!ev.happened) toast('Galo cantado sem acontecer', 'bad');
         break;
       case 'GALO_FALSE_CALL':
@@ -715,6 +745,8 @@ const ERR: Record<string, string> = {
   'not-your-turn': 'Ainda não é a sua vez',
   'sem-dorme': 'Nas regras de Manaus não tem dorme: as 28 pedras já estão nas mãos',
   'partida-nao-comecou': 'A partida ainda não começou',
+  'galo-automatico': 'Nesta sala o galo é marcado automaticamente',
+  'has-playable': 'Você tem pedra que encaixa',
 };
 
 const FATAL: Record<string, string> = {
@@ -725,6 +757,12 @@ const FATAL: Record<string, string> = {
   'sem-conexao': 'Não consegui ligar ao aparelho de quem criou a sala. Confira se os dois estão com internet e se a tela de quem criou está aberta, e tente de novo.',
   versao: 'Essa sala usa outra versão do jogo. Atualize a página.',
   'sem-peerjs': 'Não deu para conectar entre celulares por aqui. Abra pelo endereço do site ou jogue sozinho contra robôs.',
+};
+
+const VOICE_ERR: Record<string, string> = {
+  NotAllowedError: 'O microfone foi bloqueado. Libere o microfone para este site nas configurações do navegador.',
+  NotFoundError: 'Não achei microfone neste aparelho.',
+  'sem-microfone': 'Este navegador não deixa usar o microfone aqui.',
 };
 
 // ---------------------------------------------------------------------------
@@ -927,6 +965,7 @@ fourBtn.addEventListener('click', () => { announce4 = !announce4; renderBar(); }
 const sheet = $('#sheet');
 function openSheet(html: string, actions: [string, () => void, boolean?][]): void {
   sheetOpen = true;
+  (sheet.querySelector('.content') as HTMLElement).onclick = null;
   sheet.querySelector('.content')!.innerHTML = html;
   const row = sheet.querySelector('.actions')!;
   row.replaceChildren(...actions.map(([label, fn, main]) => {
@@ -1042,7 +1081,9 @@ $('#menuBtn').addEventListener('click', () => {
   const items: [string, () => void, boolean?][] = [
     ['Voltar ao jogo', () => undefined, true],
     [soundOn() ? 'Desligar o som' : 'Ligar o som', () => { setSound(!soundOn()); }],
+    ['Aparência da mesa e das pedras', () => setTimeout(showLooks, 0)],
   ];
+  if (room.inVoice) items.push(['Sair da chamada de voz', () => { room.leaveVoice(); renderVoice(); }]);
   if (view?.isHost && room.arbiter) items.push(['Recomeçar partida', () => room.arbiter?.newMatch()]);
   items.push(['Sair da sala', leave]);
   openSheet(`<p class="eyebrow">Menu</p><h2>${code ? `Sala ${code}` : 'Partida contra robôs'}</h2><p>${code ? 'Quem criou a sala é o juiz da partida: embaralha, distribui e confere cada jogada. Se alguém recarregar a página, volta para o mesmo lugar.' : 'Partida neste aparelho, contra três robôs, com as regras de Manaus.'}</p>`, items);
@@ -1073,7 +1114,10 @@ function showStart(msg = ''): void {
 
 function hideLobby(): void { lobby.hidden = true; }
 
-function showRoom(l: { code: string; seat: number; seats: SeatPublic[]; isHost: boolean }): void {
+let lobbyInfo: LobbyInfo | null = null;
+function showRoom(l: LobbyInfo): void {
+  lobbyInfo = l;
+  renderVoice();
   if (!firstView) return; // já em jogo
   lobby.hidden = false;
   $('#lb-start').hidden = true;
@@ -1084,13 +1128,20 @@ function showRoom(l: { code: string; seat: number; seats: SeatPublic[]; isHost: 
   const rows = [0, 2, 1, 3].map((p) => {
     const s = l.seats[rel(p)]!;
     const who = p === 0 ? 'Você' : s.kind === 'vago' ? '<i>vago · robô se ninguém entrar</i>' : esc(s.name) + (s.online ? '' : ' <i>· fora do ar</i>');
-    return `<li class="${p === 0 || p === 2 ? 'us' : 'them'}"><small>${p === 0 || p === 2 ? 'Nós' : 'Eles'} · ${label[p]}</small><span>${who}</span></li>`;
+    const mk = voices[rel(p)] ? '<span class="mk">● na chamada</span>' : '';
+    return `<li class="${p === 0 || p === 2 ? 'us' : 'them'}"><small>${p === 0 || p === 2 ? 'Nós' : 'Eles'} · ${label[p]}${mk}</small><span>${who}</span></li>`;
   }).join('');
   $('#lb-seats').innerHTML = rows;
+  renderConfig(l.config, l.isHost);
   $('#comecar').hidden = !l.isHost;
   $('#lb-wait').hidden = l.isHost;
   (window as unknown as { __code?: string }).__code = l.code;
   if (fast && l.isHost) {
+    // Testes: ?modo=auto e ?tempo=0 ajustam a configuração antes de começar.
+    const wantCfg: Partial<RoomConfig> = {};
+    if (params.has('modo')) wantCfg.auto = params.get('modo') === 'auto';
+    if (params.has('tempo')) wantCfg.tempo = params.get('tempo') !== '0';
+    if ((wantCfg.auto !== undefined && wantCfg.auto !== l.config.auto) || (wantCfg.tempo !== undefined && wantCfg.tempo !== l.config.tempo)) { room.setConfig(wantCfg); return; }
     const want = Number(params.get('esperar') ?? 0);
     const humans = l.seats.filter((s) => s.kind === 'convidado').length;
     if (humans >= want) setTimeout(() => room.start(), 50);
@@ -1135,6 +1186,148 @@ $('#convidar').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText(text); $('#lb-status').textContent = 'Link copiado. Mande para a turma.'; }
   catch { $('#lb-status').textContent = `Mande este link: ${url}`; }
 });
+
+// ---------------------------------------------------------------------------
+// Configuração da partida (tela do código da sala)
+// ---------------------------------------------------------------------------
+function renderConfig(c: RoomConfig, isHost: boolean): void {
+  const box = $('#lb-config');
+  box.classList.toggle('ro', !isHost);
+  for (const seg of box.querySelectorAll<HTMLElement>('.seg')) {
+    const k = seg.dataset.k as keyof RoomConfig;
+    for (const b of seg.querySelectorAll<HTMLButtonElement>('button')) {
+      b.setAttribute('aria-pressed', String((b.dataset.v === '1') === c[k]));
+      b.disabled = !isHost;
+    }
+  }
+  $('#cfg-tempo').textContent = c.tempo
+    ? 'Cada jogador tem 20 segundos; se o tempo acabar, o juiz joga a primeira pedra que encaixa.'
+    : 'Sem relógio: cada um joga no seu tempo.';
+  $('#cfg-auto').textContent = c.auto
+    ? 'Os pontos da mesa entram sozinhos, o galo é marcado sozinho e, sem pedra que encaixe, o juiz passa por você. Sem botões Passei e Galo.'
+    : 'Como hoje: você escolhe quanto a mesa marcou, aperta Galo e Passei. Errar ou esquecer tem as penalidades da regra.';
+  $('#cfg-who').textContent = isHost ? 'Você escolhe; os convidados veem a configuração antes de começar.' : 'Quem criou a sala escolhe a configuração.';
+}
+
+for (const seg of document.querySelectorAll<HTMLElement>('#lb-config .seg')) {
+  seg.addEventListener('click', (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button');
+    if (!b || b.disabled || !lobbyInfo?.isHost) return;
+    room.setConfig({ [seg.dataset.k as keyof RoomConfig]: b.dataset.v === '1' });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Chamada de voz
+// ---------------------------------------------------------------------------
+let voices = [false, false, false, false];
+const MIC_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/></svg>';
+const MIC_OFF_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3l18 18M9 9v1a3 3 0 0 0 5.1 2.1M15 9.3V5a3 3 0 0 0-5.7-1.3M5 10a7 7 0 0 0 11.6 5.3M19 10a7 7 0 0 1-.5 2.6M12 17v5"/></svg>';
+
+function voiceState(): 'off' | 'on' | 'mute' {
+  if (!room.inVoice) return 'off';
+  return room.voice?.muted ? 'mute' : 'on';
+}
+
+function renderVoice(): void {
+  const st = voiceState();
+  const online = room.role !== 'sozinho' && voiceSupported();
+  const head = $<HTMLButtonElement>('#vozBtn');
+  head.hidden = !online || !view;
+  head.dataset.state = st;
+  head.innerHTML = `${st === 'mute' ? MIC_OFF_SVG : MIC_SVG}<span>${st === 'off' ? 'Voz' : st === 'on' ? 'Aberto' : 'Mudo'}</span>`;
+  head.setAttribute('aria-label', st === 'off' ? 'Entrar na chamada de voz' : st === 'on' ? 'Microfone aberto. Toque para silenciar' : 'Microfone mudo. Toque para falar');
+  const lb = $<HTMLButtonElement>('#lb-voz');
+  lb.hidden = !online;
+  lb.dataset.state = st;
+  lb.innerHTML = `${st === 'mute' ? MIC_OFF_SVG : MIC_SVG}<span>${st === 'off' ? 'Entrar na chamada' : st === 'on' ? 'Microfone aberto' : 'Microfone mudo'}</span>`;
+  // Marcadores de quem está na chamada.
+  if (view) {
+    for (const el of chipsEl.querySelectorAll<HTMLElement>('.chip')) {
+      const seat = seatAt(Number(el.dataset.pos));
+      const m = el.querySelector<HTMLElement>('.mic')!;
+      m.hidden = !voices[seat];
+      m.innerHTML = MIC_SVG;
+    }
+  }
+  const mm = $('#meMic');
+  mm.hidden = st === 'off';
+  mm.innerHTML = st === 'mute' ? MIC_OFF_SVG : MIC_SVG;
+  mm.style.background = st === 'mute' ? '#7a2f26' : '';
+  if (lobbyInfo && !lobby.hidden && !$('#lb-room').hidden) {
+    const rel = (p: number): number => (p + lobbyInfo!.seat) % 4;
+    $('#lb-seats').querySelectorAll('li').forEach((li, i) => {
+      const seat = rel([0, 2, 1, 3][i]!);
+      const small = li.querySelector('small')!;
+      small.querySelector('.mk')?.remove();
+      if (voices[seat]) small.insertAdjacentHTML('beforeend', '<span class="mk">● na chamada</span>');
+    });
+  }
+}
+
+function markTalking(seat: number, talking: boolean): void {
+  if (seat === -1 || seat === me()) {
+    document.querySelector('.bar .me')?.classList.toggle('talk', talking);
+    $('#vozBtn').classList.toggle('talk', talking);
+    return;
+  }
+  if (!view) return;
+  chipsEl.querySelector(`.pos-${pos(seat)}`)?.classList.toggle('talk', talking);
+}
+
+async function voiceTap(): Promise<void> {
+  const st = voiceState();
+  if (st === 'off') {
+    try {
+      await room.joinVoice();
+      toast('Você entrou na chamada. Com fone de ouvido o som fica melhor.', 'gold');
+    } catch (e) {
+      const name = (e as Error).name || (e as Error).message;
+      const msg = VOICE_ERR[name] ?? VOICE_ERR[(e as Error).message] ?? 'Não deu para ligar o microfone.';
+      if (!lobby.hidden) $('#lb-status').textContent = msg; else toast(msg, 'bad');
+    }
+  } else {
+    room.setMuted(st === 'on');
+  }
+  renderVoice();
+}
+$('#vozBtn').addEventListener('click', () => { void voiceTap(); });
+$('#lb-voz').addEventListener('click', () => { void voiceTap(); });
+
+// ---------------------------------------------------------------------------
+// Aparência (só neste aparelho)
+// ---------------------------------------------------------------------------
+function tilePreview(id: string): string {
+  const prev = tileThemeId();
+  applyTiles(id);
+  const c = document.createElement('canvas');
+  c.width = Math.round(26 * DPR);
+  c.height = Math.round(52 * DPR);
+  paintTile(c.getContext('2d')!, 0, 0, c.width, c.height, 6, 3);
+  const url = c.toDataURL();
+  applyTiles(prev);
+  return url;
+}
+
+function showLooks(): void {
+  const mesa = tableThemeId();
+  const pedra = tileThemeId();
+  const tables = TABLE_THEMES.map((t) => `<button class="look" data-mesa="${t.id}" aria-pressed="${t.id === mesa}"><span class="sw" style="${tableSwatch(t)}"></span>${esc(t.name)}</button>`).join('');
+  const tiles = TILE_THEMES.map((t) => `<button class="look" data-pedra="${t.id}" aria-pressed="${t.id === pedra}"><img src="${tilePreview(t.id)}" width="26" height="52" alt="">${esc(t.name)}</button>`).join('');
+  openSheet(`<p class="eyebrow">Aparência</p><h2>Mesa e pedras</h2><p class="note">Muda só neste aparelho; cada jogador escolhe a sua.</p>
+    <p class="sec">Mesa</p><div class="looks">${tables}</div>
+    <p class="sec">Pedras</p><div class="looks">${tiles}</div>`, [['Pronto', () => undefined, true]]);
+  (sheet.querySelector('.content') as HTMLElement).onclick = (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('.look');
+    if (!b) return;
+    if (b.dataset.mesa) applyTable(b.dataset.mesa);
+    if (b.dataset.pedra) applyTiles(b.dataset.pedra);
+    const group = b.dataset.mesa ? '[data-mesa]' : '[data-pedra]';
+    sheet.querySelectorAll(group).forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+    if (view) { renderTray(); drawBoard(); }
+  };
+}
+for (const b of document.querySelectorAll<HTMLButtonElement>('.lookBtn')) b.addEventListener('click', showLooks);
 
 // ---------------------------------------------------------------------------
 // Modo de teste automático (?auto): joga sozinho por este aparelho, pela mesma rede.

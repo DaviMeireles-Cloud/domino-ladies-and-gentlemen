@@ -5,12 +5,19 @@
  */
 import { Arbiter, type ArbiterSnapshot } from './arbiter';
 import { GuestNet, HostNet, peerAvailable } from './peer';
-import { cleanName, parseAction, randomCode, type ClientAction, type HostMessage, type NetView, type SeatPublic } from './protocol';
+import { cleanName, DEFAULT_ROOM_CONFIG, parseAction, randomCode, type ClientAction, type GuestMessage, type HostMessage, type NetView, type RoomConfig, type SeatPublic } from './protocol';
+import { VoiceEngine } from '../voice';
 import type { GameEvent } from '@domino/rules';
+
+export interface LobbyInfo { code: string; seat: number; seats: SeatPublic[]; isHost: boolean; online: boolean; config: RoomConfig }
 
 export interface RoomUI {
   onView(view: NetView, events: GameEvent[]): void;
-  onLobby(lobby: { code: string; seat: number; seats: SeatPublic[]; isHost: boolean; online: boolean }): void;
+  onLobby(lobby: LobbyInfo): void;
+  /** Quem está na chamada de voz (assentos absolutos). */
+  onVoices?(on: boolean[]): void;
+  /** Alguém começou ou parou de falar (-1 = este aparelho). */
+  onSpeaking?(seat: number, talking: boolean): void;
   onError(code: string): void;
   onStatus(text: string, ok: boolean): void;
   onFatal(reason: string): void;
@@ -101,6 +108,11 @@ export class Room {
   private connSeat = new Map<unknown, number>();
   private seatConn = new Map<number, unknown>();
   private lastActions = new Map<unknown, number[]>();
+  private voiceRate = new Map<unknown, { at: number; n: number }>();
+  /** Assentos na chamada de voz (mantido pelo anfitrião; convidados recebem cópia). */
+  voices = [false, false, false, false];
+  voice: VoiceEngine | null = null;
+  mySeat = 0;
   code = '';
   role: Session['papel'] = 'sozinho';
 
@@ -122,6 +134,7 @@ export class Room {
         onAction: (conn, raw) => this.remoteAction(conn, raw),
         onLeave: (conn) => this.leave(conn),
         onStatus: (t, ok) => this.ui.onStatus(t, ok),
+        onVoice: (conn, m) => this.voiceFromGuest(conn, m),
       }, hostToken());
       try {
         await this.host.open();
@@ -171,6 +184,69 @@ export class Room {
 
   start(): void { this.arbiter?.start(); }
 
+  /** Configuração da partida (só o anfitrião, antes de começar). */
+  setConfig(c: Partial<RoomConfig>): void {
+    if (!this.arbiter || this.arbiter.started) return;
+    this.arbiter.setConfig(c);
+    this.pushLobby();
+  }
+
+  // --- chamada de voz -------------------------------------------------------
+  get inVoice(): boolean { return !!this.voice?.active; }
+
+  /** Entra na chamada (precisa vir de um toque na tela). */
+  async joinVoice(): Promise<void> {
+    if (this.role === 'sozinho') throw new Error('sem-sala');
+    const v = this.voice ?? new VoiceEngine();
+    this.voice = v;
+    v.onSpeaking = (seat, talking) => this.ui.onSpeaking?.(seat, talking);
+    v.onFrame = (d) => {
+      if (this.isHost) this.fanOutVoice(0, d);
+      else this.guest?.send({ t: 'voz', d });
+    };
+    await v.start();
+    if (this.isHost) this.setVoice(0, true);
+    else this.guest?.send({ t: 'voz-on', on: true });
+  }
+
+  leaveVoice(): void {
+    this.voice?.stop();
+    if (this.isHost) this.setVoice(0, false);
+    else this.guest?.send({ t: 'voz-on', on: false });
+  }
+
+  setMuted(m: boolean): void { this.voice?.setMuted(m); }
+
+  private setVoice(seat: number, on: boolean): void {
+    if (this.voices[seat] === on) return;
+    this.voices[seat] = on;
+    const msg: HostMessage = { t: 'vozes', on: [...this.voices] };
+    for (const [s, conn] of this.seatConn) if (s !== 0) this.host?.sendTo(conn, msg);
+    this.ui.onVoices?.([...this.voices]);
+  }
+
+  /** Anfitrião: manda o quadro de quem falou para os outros que estão na chamada. */
+  private fanOutVoice(from: number, d: string): void {
+    for (const [s, conn] of this.seatConn) {
+      if (s !== from && s !== 0 && this.voices[s]) this.host?.sendTo(conn, { t: 'voz', s: from, d });
+    }
+    if (from !== 0 && this.voices[0]) this.voice?.play(from, d);
+  }
+
+  private voiceFromGuest(conn: unknown, m: GuestMessage): void {
+    const seat = this.connSeat.get(conn);
+    if (seat === undefined) return;
+    if (m.t === 'voz-on') { this.setVoice(seat, m.on === true); return; }
+    if (m.t !== 'voz' || typeof m.d !== 'string' || m.d.length > 1200 || !this.voices[seat]) return;
+    // No máximo ~15 quadros por segundo por pessoa (cada quadro tem 100 ms).
+    const now = Date.now();
+    const r = this.voiceRate.get(conn) ?? { at: now, n: 0 };
+    if (now - r.at > 1000) { r.at = now; r.n = 0; }
+    if (++r.n > 15) return;
+    this.voiceRate.set(conn, r);
+    this.fanOutVoice(seat, m.d);
+  }
+
   /** Ação do próprio jogador deste aparelho. */
   act(a: ClientAction): void {
     if (this.arbiter) this.arbiter.action(0, a);
@@ -178,6 +254,7 @@ export class Room {
   }
 
   leaveRoom(): void {
+    this.voice?.stop();
     saveSession(null);
     keepScreenOn(false);
     this.arbiter?.stop();
@@ -202,6 +279,7 @@ export class Room {
     this.connSeat.set(conn, r.seat);
     this.seatConn.set(r.seat, conn);
     this.host.sendTo(conn, { t: 'bemvindo', seat: r.seat, code: this.code });
+    this.host.sendTo(conn, { t: 'vozes', on: [...this.voices] });
     a.syncSeat(r.seat);
     if (!a.started) this.pushLobby();
   }
@@ -226,7 +304,7 @@ export class Room {
     this.connSeat.delete(conn);
     this.lastActions.delete(conn);
     if (seat === undefined) return;
-    if (this.seatConn.get(seat) === conn) this.seatConn.delete(seat);
+    if (this.seatConn.get(seat) === conn) { this.seatConn.delete(seat); this.setVoice(seat, false); }
     this.arbiter?.setOnline(seat, false);
     if (!this.arbiter?.started) this.pushLobby();
   }
@@ -234,14 +312,16 @@ export class Room {
   private pushLobby(): void {
     const a = this.arbiter;
     if (!a) return;
-    this.ui.onLobby({ code: this.code, seat: 0, seats: a.seatsPublic(), isHost: true, online: true });
+    this.ui.onLobby({ code: this.code, seat: 0, seats: a.seatsPublic(), isHost: true, online: true, config: { ...a.config } });
   }
 
   // --- todos ----------------------------------------------------------------
   private fromHost(m: HostMessage): void {
     switch (m.t) {
       case 'estado': this.ui.onView(m.view, m.events); break;
-      case 'sala': this.ui.onLobby({ code: m.code, seat: m.seat, seats: m.seats, isHost: this.isHost, online: true }); break;
+      case 'sala': this.mySeat = m.seat; this.ui.onLobby({ code: m.code, seat: m.seat, seats: m.seats, isHost: this.isHost, online: true, config: m.config ?? DEFAULT_ROOM_CONFIG }); break;
+      case 'vozes': if (Array.isArray(m.on)) { this.voices = m.on.slice(0, 4).map(Boolean); this.ui.onVoices?.([...this.voices]); } break;
+      case 'voz': if (typeof m.d === 'string' && typeof m.s === 'number') this.voice?.play(m.s, m.d); break;
       case 'erro': this.ui.onError(m.erro); break;
       case 'recusado': saveSession(null); this.guest?.stop(); this.ui.onFatal(m.motivo); break;
       default: break;

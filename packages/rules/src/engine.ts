@@ -246,10 +246,16 @@ function doPlay(state: MatchState, seat: Seat, t: Tile, armIn: Arm | undefined, 
     }
   }
 
-  // Toda jogada abre a contagem por múltipla escolha, mesmo sem pontos.
   const truePoints = tablePoints(hand.board);
-  hand.pendingCount = { seat, truePoints, options: countOptions(state, truePoints) };
-  events.push({ type: 'COUNT_OFFERED', seat });
+  if (state.config.autoScoring) {
+    // Modo automático: os pontos da mesa vão direto para a dupla de quem jogou.
+    addPoints(state, teamOf(seat), truePoints, 'pontos da mesa', events);
+    events.push({ type: 'COUNT_CHOSEN', seat, chosen: truePoints, truePoints, correct: true, auto: true });
+  } else {
+    // Modo manual: toda jogada abre a contagem por múltipla escolha, mesmo sem pontos.
+    hand.pendingCount = { seat, truePoints, options: countOptions(state, truePoints) };
+    events.push({ type: 'COUNT_OFFERED', seat });
+  }
 
   if (hand.hands[seat]!.length === 0) {
     endHandDomino(state, seat, t, events);
@@ -267,6 +273,8 @@ function doPlay(state: MatchState, seat: Seat, t: Tile, armIn: Arm | undefined, 
 function doPass(state: MatchState, seat: Seat, auto: boolean, events: GameEvent[]): string | null {
   const hand = state.hand;
   if (!hand.board) return 'cannot-pass-at-opening';
+  // Modo automático: só o árbitro passa, e só quando não há pedra que encaixe.
+  if (!auto && state.config.autoScoring && hasPlayable(state, seat)) return 'has-playable';
   if (!auto && hasPlayable(state, seat)) {
     expirePendingCount(state, seat, events);
     const loser = teamOf(seat);
@@ -287,10 +295,10 @@ function doPass(state: MatchState, seat: Seat, auto: boolean, events: GameEvent[
     else awardPass(state, seat, events);
     if (g.passes === 3) {
       const caller = g.seat;
-      if (g.called) {
+      if (g.called || state.config.autoScoring) {
         const to = teamOf(caller);
         addPoints(state, to, state.config.galo, 'galo', events);
-        events.push({ type: 'GALO_RESOLVED', seat: caller, happened: true, called: true, points: state.config.galo, to });
+        events.push({ type: 'GALO_RESOLVED', seat: caller, happened: true, called: g.called, points: state.config.galo, to });
       } else {
         const to = otherTeam(teamOf(caller));
         addPoints(state, to, state.config.galoMissed, 'galo não cantado', events);
@@ -375,6 +383,7 @@ export function apply(prev: MatchState, cmd: Command): ApplyResult {
     }
     case 'CALL_GALO': {
       if (hand.phase !== 'playing') return { ok: false, error: 'hand-ended' };
+      if (state.config.autoScoring) return { ok: false, error: 'galo-automatico' };
       const g = hand.galo;
       if (g && g.seat === cmd.seat && g.called) return { ok: false, error: 'galo-already-called' };
       if (g && g.seat === cmd.seat && g.windowOpen) {

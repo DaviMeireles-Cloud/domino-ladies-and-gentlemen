@@ -5,8 +5,14 @@
 export interface RulesConfig {
   /** Pontos para vencer a partida (partida única). */
   targetScore: number;
-  /** Tempo por jogada, em segundos (o servidor dispara TIMEOUT). */
+  /** Tempo por jogada, em segundos (o servidor dispara TIMEOUT). 0 = partida sem relógio. */
   turnSeconds: number;
+  /**
+   * Contagem automática: os pontos da mesa vão direto para quem jogou (sem múltipla
+   * escolha), o galo é marcado sozinho quando acontece e o passe é feito pelo árbitro
+   * quando a pessoa não tem pedra que encaixa. false = modo manual (cantar, Galo, Passei).
+   */
+  autoScoring: boolean;
   openingWithoutDouble: number;
   simplePass: number;
   dominoWithDouble: number;
@@ -26,6 +32,7 @@ export interface RulesConfig {
 export const defaultConfig: RulesConfig = {
   targetScore: 200,
   turnSeconds: 20,
+  autoScoring: false,
   openingWithoutDouble: 20,
   simplePass: 20,
   dominoWithDouble: 20,
